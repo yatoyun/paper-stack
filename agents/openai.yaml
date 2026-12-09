@@ -1,0 +1,6 @@
+interface:
+  display_name: "Paper Stack"
+  short_description: "Design, stress-test and verify a research paper before polishing its prose"
+  default_prompt: "Use $paper-stack architect to build the claim-evidence matrix and the central claim from my results. Do not write manuscript prose before I approve the story."
+policy:
+  allow_implicit_invocation: false

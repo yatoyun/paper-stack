@@ -1,0 +1,15 @@
+{
+  "name": "paper-stack",
+  "version": "0.2.0",
+  "description": "Quality assurance for computer vision and machine learning papers and theses: claim-evidence matrix, competing story arena, adversarial interrogation, hash-gated story lock, outlining, calibrated drafting, unslop, verification, fresh-reader review, top-venue figure exploration, and structural reflection.",
+  "license": "MIT",
+  "keywords": [
+    "paper-stack",
+    "academic-writing",
+    "research-paper",
+    "computer-vision",
+    "machine-learning",
+    "quality-assurance",
+    "figures"
+  ]
+}

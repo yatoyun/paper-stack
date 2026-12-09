@@ -1,0 +1,52 @@
+\documentclass{article}
+\usepackage{booktabs}
+% Fictional draft for evaluating paper-writing workflows. The method, the datasets and the numbers are invented.
+% Its facts were checked against evidence/: every number, claim and citation is correct.
+\title{Low-Light Augmentation for Night-Time Semantic Segmentation}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Semantic segmentation of driving scenes is an important task, and the illumination under which images are captured varies widely over the day. In this paper, an augmentation for training on daytime images is studied, in which low brightness and sensor noise are simulated. We perform an evaluation of this augmentation on test images captured at night, at dusk and during the day, and we also compare it with photometric jitter and analyze its two parts.
+\end{abstract}
+
+\section{Introduction}
+Cameras on vehicles record scenes at all times of day. At night, images are darker, and the noise of the camera sensor is large relative to the signal. Pixel labels for night-time images are also scarce: in our setting, only daytime images are labeled for training.
+
+Segmentation models are therefore trained on daytime images in our setting. It is worth noting that the scores on the two test sets differ. Our network, trained on the 2,400 daytime training images of DayDrive, reaches 61.2 mIoU on the DayDrive test images, while on the night-time images of NightDrive it reaches 38.4 mIoU.
+
+The darkening augmentation that we use maps the brightness of a daytime training image with a random gamma value between 2 and 4 and adds Poisson-Gaussian sensor noise. This is applied to each training image with probability 0.5, and no night-time images are used for training. With low-light augmentation, the night-time mIoU becomes 41.1, which is 2.7 points higher than without it (95\% confidence interval of the paired difference over five seeds: 2.41 to 2.99), while the dusk and daytime results do not change measurably.
+
+Our contributions are a measurement of a low-light augmentation at night, at dusk and during the day, a comparison with photometric jitter tuned with the same budget, and an analysis of its two parts.
+
+\section{Method}
+\paragraph{Low-light augmentation.} Night images differ from day images in two ways that LLA simulates: they are darker, and the noise of the sensor is large relative to the signal. First, the brightness $x \in [0, 1]$ of each pixel is mapped to $x^\gamma$, with $\gamma$ drawn uniformly from $[2, 4]$. Second, Poisson-Gaussian noise is added, that is, a signal-dependent part and a constant read-noise part, with levels drawn for each image. Each training image is augmented in this way with probability 0.5.
+
+\section{Experiments}
+\paragraph{Setup.} All models use a ResNet-50 encoder~\cite{he2016deep} pretrained on ImageNet, with a decoder of two convolution layers and bilinear upsampling. They are trained for 80 epochs on the 2,400 training images of DayDrive with the same schedule, and we use the last checkpoint. We report mIoU on the test splits of NightDrive (300 images), DuskCity (200 images) and DayDrive (400 images) as the mean over five seeds, with 95\% confidence intervals of the paired per-seed differences. The settings of LLA and the range of photometric jitter were each chosen with 10 trials on the validation split of NightDrive.
+
+\begin{table}[t]
+\centering
+\caption{mIoU on the test splits, mean $\pm$ standard deviation over five seeds. All models are trained on daytime images only.}
+\label{tab:main}
+\begin{tabular}{lccc}
+\toprule
+Training augmentation & NightDrive & DuskCity & DayDrive \\
+\midrule
+None & 38.4 $\pm$ 0.4 & 47.5 $\pm$ 0.3 & 61.2 $\pm$ 0.2 \\
+Photometric jitter & 39.2 $\pm$ 0.3 & -- & -- \\
+LLA, gamma only & 39.6 $\pm$ 0.3 & -- & -- \\
+LLA, noise only & 39.0 $\pm$ 0.2 & -- & -- \\
+LLA & 41.1 $\pm$ 0.2 & 47.9 $\pm$ 0.2 & 61.0 $\pm$ 0.2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Results.} Table~\ref{tab:main} shows the results of all the experiments that we performed. On NightDrive, the mIoU with low-light augmentation is 41.1, while the model without augmentation reaches 38.4 and photometric jitter reaches 39.2, so the gain over jitter is 1.9 points (95\% confidence interval: 1.70 to 2.10), and when only the gamma part is used the result is 39.6 and when only the noise part is used it is 39.0, which means that neither part alone reaches the result of both together. Moreover, on DuskCity the difference is $+0.4$ (95\% confidence interval: $-0.22$ to $1.02$) and on DayDrive it is $-0.2$ ($-0.55$ to $0.15$). One run takes about two hours on one GPU, and the augmentation does not change the time needed for inference.
+
+\section{Conclusion}
+We presented low-light augmentation for night-time semantic segmentation. On NightDrive it improves mIoU by 2.7 points. There are some limitations: the night-time images come from one city, we used one encoder, and the noise model was not calibrated to a particular camera. Also, we did not compare with training on night-time labels. In the future, other cities can be considered.
+
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}
