@@ -1,24 +1,31 @@
-# Paper Stack v0.2.0
+# Paper Stack v0.3.0
 
-コンピュータビジョン・機械学習の論文と修士論文の品質を上げるための Skill です。Claude Code・Codex・Cursor・Antigravity などで、同じ1つのフォルダを使います。AI に論文を自動で書かせるのではなく、主張と根拠の対応、ストーリー、段落設計、図版設計、英文を別々の工程で設計・批判・検証します。研究者がストーリーを承認するまで、本文は書きません。
+コンピュータビジョン・機械学習の論文と修士論文の品質を上げるための Skill です。Claude Code・Codex・Cursor・Antigravity などで、同じ1つのフォルダを使います。AI に論文を自動で書かせるのではなく、主張と根拠の対応、ストーリー、論理骨格（Logic Skeleton）、コンテキスト遮断付き執筆、別コンテキストでの逆アウトライン監査、図版設計、英文推敲を別々の工程で設計・批判・検証します。研究者がストーリーを承認するまで、本文は書きません。プロンプトのお願いに頼らず、ハッシュゲート・コンテキストパッカー・静的チェッカーで構造品質を強制するため、使うモデルが変わっても品質が崩れにくい設計です。
 
-pstack（cursor/plugins、MIT）の「設計・生成・批判・検証・改善を分ける」という考え方を論文執筆に移し、新しく書きました。pstack と K-Dense-AI/scientific-agent-skills（MIT）の文章とスクリプトはコピーしていません。
+pstack（cursor/plugins、MIT）の「設計・生成・批判・検証・改善を分け、可能な限り静的検査で強制する」という考え方を論文執筆に移し、新しく書きました。pstack と K-Dense-AI/scientific-agent-skills（MIT）の文章とスクリプトはコピーしていません。
 
 ## 何をするか
 
-論文の問題を4つの層に分け、上の層から直します。主張（L1）や段落の役割（L3）が揺らいでいる段落の英文（L4）は磨きません。
+論文の問題を4つの層に分け、上の層から直します。主張（L1）や論理骨格・Zoom Level（L3）が揺らいでいる段落の英文（L4）は磨きません。
 
 | 層 | 見るもの | モード |
 |---|---|---|
 | L1 研究の論理 | 主張、新規性、実験による裏付け | architect, interrogate, verify |
 | L2 ストーリー | 中心となる1つのメッセージと、その順序 | architect, arena |
-| L3 段落設計 | 段落の役割、情報の順序、段落のつながり | outline |
-| L4 学術英語 | 文の明瞭さ、主張の強さ、用語の統一、リズム | write, unslop |
+| L3 論理骨格・段落設計 | 1段落1主張（Topic sentence）、段落間 Bridge、Zoom Level 上限、Method 漏れ監査 | outline, reverse-outline |
+| L4 学術英語 | コンテキスト遮断下での展開、段落間 Given-New 連結、主張の強さ、用語統一、リズム | write, unslop |
 
 ```text
 研究の資料 → architect → arena → interrogate → [研究者がストーリーを承認]
-           → outline → write / figure → unslop → verify → review → reflect
+           → outline [Logic Skeleton ロック] → write [コンテキスト遮断] / figure
+           → reverse-outline [別コンテキスト監査] → unslop → verify → review → reflect
 ```
+
+### AI執筆で論文が崩れる2大原因への構造対策（v0.3.0）
+
+1. **本文前の論理骨格（Logic Skeleton）ロック（`outline` + `gate` + `lint-state`）**: いきなり本文を書かず、全セクションで「1段落＝1トピックセンテンス」と「段落間の接続ロジック（Bridge）」、さらにセクション別の抽象度上限（`Max zoom`: `L1`–`L4`）と禁止事項（`Negative constraints`）を確定・ハッシュロックします。`lint-state` と `gate` が空欄や参照切れ、Abstract/Intro/Related Work への `L4` 指定を静的に拒否します。
+2. **コンテキスト遮断による Method 漏れ防止（`pack-context` + フレッシュワーカー）**: `paper_audit.py pack-context --section <Section>` で対象セクションに許可された情報だけを切り出したパケットを生成し、Abstract / Introduction / Related Work は Method メモや生ログを見ないフレッシュなサブエージェント（Codex では `fork_turns="none"`）で執筆します。
+3. **段落間 Given-New 連結と別コンテキスト逆アウトライン監査（`flow` + `leakage` + `reverse-outline`）**: 各段落の第1文が前段落末尾の概念を引き継ぐことを強制し、生成とは別コンテキストの監査員が（著者メモを見ずに）①段落1文要約と論理飛躍、②Method 漏れ（L4）、③Related Work の論文羅列（`A did X. B did Y.`）を機械的に抽出します。
 
 どの段階からでも使える補助モード：`status`（現在状態の1画面要約）、`help`（使い方と次プロンプト案内）、`setup`（ロール別モデルと推論予算の設定）、`exemplars`（手本論文からの構造抽出）。
 
@@ -27,12 +34,13 @@ pstack（cursor/plugins、MIT）の「設計・生成・批判・検証・改善
 | architect | 結果とメモから、主張と根拠の表（Claim–Evidence Matrix）と中心的主張の候補を作る。用語・位置づけが曖昧な時は隣接分野の概念も照合（reframe）し、観察から設計の理由・問い・手法・比較までの筋を書き出す |
 | arena | 主役の違うストーリー案を独立したエージェントで作り、候補に見せない採点基準で比べる。1案を土台に他の案の良い所を1〜2点だけ移す |
 | interrogate | 新規性・実験・論理・読者の4役（許可時は異種モデル分散）が弱点を攻撃し、根拠を示せた指摘だけを残す。同じ前提で2回落ちたら前提自体を直接検証する。研究者の判断をもとにストーリーロックの案を作る |
-| outline | 承認済みのロックから、節と段落の役割、情報の順序を設計する |
-| write | 確定したアウトラインから本文を書く。根拠の無い数値や引用は書かず、`[CITE: …]` などの印を残す |
+| outline | 承認済みのロックから、各セクションの `Max zoom` / `Negative constraints` と、1段落1主張（`Topic sentence`）＋段落間 `Bridge` の論理骨格を設計し、ハッシュロックする |
+| write | `pack-context` でコンテキスト遮断したパケットとフレッシュワーカーを使い、確定骨格・段落間 Given-New・Zoom 上限を守って本文を書く。根拠の無い数値や引用は書かず、`[CITE: …]` などの印を残す。執筆直後に `leakage` / `flow` / `terms` を静的実行する |
+| reverse-outline | 生成とは別コンテキストの監査員が原稿のみから①段落1文要約と論理飛躍、②Abstract/Intro/Related Work への L4 Method 漏れ、③Related Work の羅列を抽出し、`outline.md` との骨格ドリフトを照合する |
 | figure | CVPR / ICLR / NeurIPS / ICCV / ECCV 級の図を目指し、文字を削って視覚だけで伝わる**構造の異なる10案**（デフォルト）を生成して研究者が選ぶ。定量プロットは結果ファイルからコードで描画し、実結果画像の捏造を禁じる |
 | unslop | 意味を変えずに英文を直す。過剰主張、AI 特有の言い回し（抽象メタファー名詞や `serves as` 等を含む）、用語の揺れ、設計の意図を結果のように書いた文など15の規則（U1〜U15）を文脈で判断する |
 | verify | 本文・表・図の数値・主張・引用を結果ファイルと .bib に照らし、状態整合（`lint-state`）や改訂時の波及範囲（blast radius）まで検証する |
-| review | 作業ファイルを見ない「初見の査読者」が全体を評価する。その要約がロックの中心的主張と食い違えば、ストーリーが伝わっていないと判断する |
+| review | 作業ファイルを見ない「初見の査読者」が NeurIPS 4軸（Quality / Clarity / Significance / Originality）と要約一致テストで全体を評価する。その要約がロックの中心的主張と食い違えば、ストーリーが伝わっていないと判断する |
 | reflect | 研究者の修正・指導教員のコメント・現ワークスペースのトランスクリプトから、2回起きた誤りを構造・スクリプト・評価ケース・文章の順に上位の仕組みで防ぎ、機械化できた古い文章ルールは削除する |
 | exemplars | 研究者が選んだ論文5〜10本から、3本以上に共通する構造の特徴を抜き出す |
 | status | `.paper-stack/` のゲート状態・主張件数・未解決ブロッカー・直近の判断履歴・次に打つべき1手を1画面で要約する |
@@ -41,12 +49,14 @@ pstack（cursor/plugins、MIT）の「設計・生成・批判・検証・改善
 
 承認のゲート：outline と write は、`.paper-stack/story-lock.md` が承認済みの時だけ動きます。承認として記録するのは、研究者が版を指定して承認すると文章で答えた時だけです。「良さそう」のような感想、版の入っていない返事、条件付きの承認は承認に数えません。提案する時にハッシュを記録し、承認されたら日付・版・研究者の言葉を記録します。write は `claims.md` から主張の言い方を、`evidence.md` とそこに書かれた結果ファイルから数値を取るため、ハッシュはロックの本文、この2つのファイル、`evidence.md` の Source 列がパスを挙げたファイルをまとめて対象にします。Source 列に存在しないパスやフォルダがあると、`hash` はハッシュを出しません。`.paper-stack/` の中のファイルも対象ですが、ハッシュを記録する `story-lock.md` と `outline.md` は Source 列に書けません。`scripts/paper_audit.py gate` は、記録の形、版、言葉に版が入っているか、ハッシュを確かめます。承認の後でこれらのどれかが変わると（実験をやり直して結果ファイルが変わった時も）ハッシュが合わなくなり、gate は変わったファイルの名前を出します。その場合は新しい版としてもう一度承認が必要です。アウトラインの確認も同じ仕組みです。アウトラインのハッシュには作成元のロックのハッシュも含めるので、確認済みのアウトラインは、版番号が同じでも別のロックには使えません。
 
+v0.3.0 からは、write の gate がその節の論理骨格も確かめます。`Topic sentence` が空の段落、次の段落があるのに `Bridge` が空の段落、outline.md に無い段落 ID を指す `Next`、L1〜L4 以外の `Max zoom`、Abstract・Introduction・Related Work の `Max zoom: L4` があると通しません。`Topic sentence` と `Bridge` の列が無い古い形式のアウトラインは `lint-state` の警告だけで通りますが、`Next` の参照切れは古い形式でも止まります。
+
 ロックが対象にできるのは、最新の interrogate（日付が最も新しい回）が点検した範囲までです。interrogate は点検した節と主張の ID を回ごとに `interrogation.md` に記録し、`hash` はそれを超える範囲のロックにハッシュを出しません。最新の回に範囲の記録が無ければ、古い回の範囲は使わずに止まります。Introduction だけを点検したなら、ロックも Introduction とその主張だけになります。急いで1つの節だけ書きたい時も、ゲートは飛ばさずにこの形の「最小ロック」を作ります。ゲートは、範囲の外の節や主張を outline と write に使わせません。
 
 ## 必要な環境
 
 - Python 3.10 以上を想定しています（macOS の Python 3.10.7 と 3.12.10 で確認）。スクリプトは標準ライブラリだけを使います
-- Codex CLI（0.173 で確認）、または Claude Code
+- Codex CLI（0.173 で確認）、または Claude Code / Cursor / Antigravity
 - 原稿は LaTeX（.tex）か Markdown（.md）で、手元のフォルダにあること。Overleaf の場合は Git 連携などで取り出してください
 
 ## インストール
@@ -81,23 +91,25 @@ done
 
 # Codex
 $paper-stack outline
+$paper-stack write Introduction
+$paper-stack reverse-outline sections/intro.tex
 $paper-stack unslop sections/intro.tex
 $paper-stack verify sections/ を results/main.csv と refs.bib に照らして
 $paper-stack review
 $paper-stack exemplars papers/ の論文から構造の特徴を抜き出して
 ```
 
-実験がほぼ終わっている研究では、architect → arena → interrogate でストーリーを固め、承認してから outline → write で本文を書きます。書いたら unslop → verify → review で確かめ、修正が落ち着いたら reflect で教訓を残します。既にある下書きを点検するだけなら、verify と review から始めます。
+実験がほぼ終わっている研究では、architect → arena → interrogate でストーリーを固め、承認してから outline → write で本文を書きます。書いたら reverse-outline → unslop → verify → review で確かめ、修正が落ち着いたら reflect で教訓を残します。既にある下書きを点検するだけなら、reverse-outline、verify、review から始めます。
 
 ロックやアウトラインを承認する時は、「v2 で確定」「Approve v2」のように版を指定して文章で答えてください。アウトラインは、元にしたロックの版で「v2 のアウトラインで確定」のように答えます。版の入っていない返事はゲートが受け付けません。エージェントには承認を選択肢ではなく文章で聞くように指示しています。
 
 会話は日本語で構いません。原稿、主張の文言、アウトラインの役割は英語で書きます。
 
-## 作業ファイル
+## 作業ファイル（`.paper-stack/`）
 
-状態は論文プロジェクトの `.paper-stack/` に置きます。主なファイルは次のとおりです。書式は `references/state-files.md` にまとめています。
+状態は論文プロジェクトの `.paper-stack/` に置きます。主なファイルは次のとおりです。書式は `references/state-files.md`、セクション別コンテキスト契約は `references/section-contracts.md` にまとめています。
 
-| ファイル | 内容 |
+| ファイル / フォルダ | 内容 |
 |---|---|
 | `project.md` | 論文の種類、会場とページ数、原稿・結果・.bib のパス、承認者、外部モデルを使ってよいか |
 | `evidence.md` | 根拠の一覧（E1, E2, …） |
@@ -106,7 +118,9 @@ $paper-stack exemplars papers/ の論文から構造の特徴を抜き出して
 | `arena/` | ストーリー案、採点基準、比較の結果 |
 | `interrogation.md` | 攻撃した範囲と、残った指摘（F1, F2, …） |
 | `story-lock.md` | 研究者が承認したストーリー。中心的主張、範囲、骨格、貢献、用語表、承認の記録 |
-| `outline.md` | 節と段落の設計 |
+| `outline.md` | 論理骨格（`Max zoom`, `Negative constraints`, `Topic sentence`, `Bridge`, `Given`, `New`, `Ends with`, `Next`） |
+| `briefs/` | `paper_audit.py pack-context` が生成するセクション別コンテキスト遮断パケット |
+| `audits/` | `reverse-outline` による別コンテキスト監査レポート |
 | `figures/` | `figure` モードの設計ブリーフ、10案の候補、選定記録 |
 | `verify/`, `reviews/` | 検証と模擬査読の報告 |
 | `decisions.tsv` | 追記専用（append-only）の意思決定ログ（ロック承認、主張の格下げ、図の選定など） |
@@ -114,17 +128,23 @@ $paper-stack exemplars papers/ の論文から構造の特徴を抜き出して
 
 判断の経緯を追えるように、Git での管理をおすすめします。未発表の研究を含むので、リポジトリは非公開にしてください。
 
-## スクリプト
+## スクリプト（静的強制エンジン）
 
-エージェントが手順の中で使います。単独でも使えます。読むのは渡したファイルだけで、標準出力に書くだけです。通信はしません。
+エージェントが手順の中で使います。単独でも使えます。読むのは渡したファイルだけで、標準出力に書くだけです（`pack-context` は `--out` で指定したファイルにも書きます）。通信はしません。
 
 ```sh
 SKILL="$HOME/.agents/skills/paper-stack"   # Skill を置いた場所
 # 数値・引用・用語・未解決の印・言い回しの候補をまとめて点検する
 python3 -I -B "$SKILL/scripts/paper_audit.py" all sections/ \
   --sources results/main.csv --bib refs.bib --lock .paper-stack/story-lock.md
-# ロックが承認済みで、アウトラインが今の版と一致し、その節がロックの範囲にあるか
+# ロックが承認済みで、アウトラインが今の版と一致し、その節がロックの範囲にあって論理骨格に欠けが無いか
 python3 -I -B "$SKILL/scripts/paper_audit.py" gate --section Introduction
+# セクション別のコンテキスト遮断パケットを生成（Methodメモ等を物理除外）
+python3 -I -B "$SKILL/scripts/paper_audit.py" pack-context --section Introduction --out .paper-stack/briefs/introduction.md
+# Abstract / Intro / Related Work への L4 Method 漏れ・羅列・フォーマリティ違反を静的検出
+python3 -I -B "$SKILL/scripts/paper_audit.py" leakage sections/intro.tex --section Introduction
+# 段落間 Given-New 断絶・壁段落・ダッシュ過多を静的検出
+python3 -I -B "$SKILL/scripts/paper_audit.py" flow sections/intro.tex
 # 試行ごとの結果表から、条件ごとの件数・平均・標準偏差と、同じ seed での差を出す
 python3 -I -B "$SKILL/scripts/paper_audit.py" aggregates results/main.csv --by noise_rate --measure accuracy --compare method
 # .paper-stack/ の構造整合チェック・状態要約・LaTeX 数値マクロ生成
@@ -146,10 +166,13 @@ python3 -I -B "$SKILL/scripts/blind_pair.py" audit-transcript session.jsonl --ex
 | `terms` | ロックの用語表で避けると決めた言い換え |
 | `placeholders` | 残っている `[CITE: …]` `[EVIDENCE: …]` `[NUMBER: …]` `\todo` など |
 | `flags` | unslop の規則（U2, U3, U4, U7, U8, U9, U10, U11, U14）に当たりそうな文の候補 |
-| `gate` | ストーリーロックの承認の記録・版・ハッシュと、アウトラインの確認の記録・版・ハッシュを確かめる。`--section` を付けると、その節がロックの範囲とアウトラインにあるかも確かめる。通らなければ終了コード1 |
+| `gate` | ストーリーロックの承認の記録・版・ハッシュと、アウトラインの確認の記録・版・ハッシュを確かめる。`--section` を付けると、その節がロックの範囲とアウトラインにあるかと、その節の論理骨格（`Topic sentence` / `Bridge` / `Next` / `Max zoom <= L3`）も確かめる。通らなければ終了コード1 |
+| `pack-context` | 対象セクションに許可された情報（その節の outline 行、`Max zoom`、`Negative constraints`、ロックの中心的主張と用語表、引用している `claims.md` / `evidence.md` の行）だけを抜き出したコンテキスト遮断パケットを作る。Abstract / Introduction / Related Work では `evidence.md` の Source 列のパスを伏せる |
+| `leakage` | Abstract / Intro / Related Work への数式・損失関数・ハイパーパラメータ漏れ（L4）、Related Work の論文羅列、Conclusion / Discussion の弱い future work の締め、短縮形・感嘆符・引用主語などのフォーマリティ違反。Abstract と Introduction のディスプレイ数式はエラー、それ以外は警告として出す |
+| `flow` | 段落境界の Given-New 断絶候補（前段落末尾と概念重複ゼロ＋空虚な接続副詞開始）、220語を超える壁段落、ダッシュの使いすぎ |
 | `hash` | 提案する時に書き込むハッシュ。ロックは本文、`claims.md`、`evidence.md`、`evidence.md` の Source 列がパスを挙げたファイルが対象。最新の interrogate の範囲を超えるロックと、Source 列のパスがファイルでない時や `story-lock.md`・`outline.md` を挙げた時は出さない。アウトラインは本文と、作成元のロックのハッシュが対象 |
 | `aggregates` | 試行ごとの結果表（CSV・TSV）から、条件ごとの件数・平均・標本標準偏差と対応差の95% CI・符号検定 p を出す |
-| `lint-state` | `.paper-stack/` 全体の構造検査（`claims.md` の根拠・Allowed wording 欠落、`story-lock.md` / `outline.md` への `untested`/`contradicted`/`to-confirm` 主張混入、3本以上のスレッド、Evidence の無い Finding） |
+| `lint-state` | `.paper-stack/` 全体の構造検査（`claims.md` の根拠・Allowed wording 欠落、`story-lock.md` / `outline.md` への `untested`/`contradicted`/`to-confirm` 主張混入、3本以上のスレッド、`outline.md` の論理骨格の欠け、Evidence の無い Finding。Finding は `interrogation.md`・`audits/`・`verify/`・`reviews/` が対象） |
 | `status` | `.paper-stack/` のゲート合否・主張内訳・`lint-state` 件数・直近レポート・次の推奨モードを1画面で表示 |
 | `macros` | 結果表（CSV・TSV）の集計から、数値ドリフトを防ぐ `numbers.tex` 用の `\newcommand` 定義を標準出力に生成 |
 | `log_decision.py` | `.paper-stack/decisions.tsv` への追記専用ログ記録とフォーマット検査（タブ・改行・数式接頭辞をサニタイズ） |
@@ -188,10 +211,22 @@ K-Dense-AI/scientific-agent-skills からは、主張と根拠の表の状態、
 
 序論の段落と結果の段落を直した見本は `references/rewrite-examples.md` にあります。評価のケースとは別の架空の研究で作っています。
 
+### トップ会議の執筆論とベストペーパーの事例（v0.3.0）
+
+v0.3.0 では従来の ResNet / Mask R-CNN / Transformer / ViT / MAE / Dropout / Mensh & Kording / Gopen & Swan / Lipton & Steinhardt に加え、以下を構造ルールと静的検査に組み込みました。出典と使った場所は `references/sources.md` にあります。
+
+- **Ted Adelson & Bill Freeman (MIT CSAIL, CVPR Good Citizen)**: 問題→既存限界→提案解→関連研究の4段構造、読者をゲストとして扱う先回り設計、弱い「Future Work 箇条書き」での締めくくり禁止
+- **Michael J. Black (MPI, 2024)**: Goal→Problem→Solution の1ストーリー原則、Method における Text＋Equation＋Figure の3方向説明、短縮形・感嘆符・引用主語の静的検出
+- **Fredo Durand (MIT CSAIL)**: 伝える明瞭さ自体が科学的貢献の中核であり、構成・文章の不備は正当なリジェクト理由になる原則
+- **Focal Loss / RetinaNet (Lin et al., ICCV 2017 Best Student Paper)**: 原理的原因の診断（L2）→ 単純な概念設計（L3）の直結と、Abstract への L4 実装詳細ゼロ漏れの手本
+- **NeurIPS 2025 Reviewer Guidelines**: 4軸（Quality / Clarity / Significance / Originality）＋著者と一致する要約テスト
+
 ## 限界
 
 - 品質を保証するものではありません。最終的な判断と責任は研究者にあります
 - スクリプトは近似です。独自マクロの展開、`\input` の追跡、図の中の数値、PDF は扱いません。原稿はフォルダごと渡してください。相対改善率（%）のような計算値は「見つからない」と出ます
+- `leakage` と `flow` は、正規表現と語の重なりで候補を出す近似です。Introduction で損失関数の名前に触れただけでも候補に出ることがあり、逆に決まった語や数式を使わない実装の詳細（層の数やチャネル数など）は見逃します
+- `pack-context` が作るのは、その節に許可した情報だけをまとめたファイルです。ワーカーがほかのファイルを読むこと自体はスクリプトでは止められないため、コンテキストの遮断はワーカーが手順を守ることに頼っています
 - 引用の実在はスクリプトでは確かめられません（識別子の有無を見るだけ）。実在と内容はエージェントか研究者が原典を開いて確かめます
 - 新規性の判断は、研究者が渡した資料と、そのセッションで実際に開いた資料の範囲に限られます
 - サブエージェントが使えない環境では、arena などの候補を1つの文脈で順に作るため、独立性が弱くなります
@@ -209,6 +244,6 @@ cd paper-stack
 python3 -I -B tests/test_scripts.py
 ```
 
-80件のユニットテスト（`paper_audit.py`、`blind_pair.py`、`log_decision.py`、およびスキル参照整合チェック）が成功することを確認しています。実装をわざと壊した143通りの版でも既存の主要テストを実行し、どの版もテストの失敗として検出されることを確かめています。
+83件のユニットテスト（`paper_audit.py`、`blind_pair.py`、`log_decision.py`、およびスキル参照整合チェック）が成功することを確認しています。v0.2.0 の時点では、実装をわざと壊した143通りの版でも既存の主要テストを実行し、どの版もテストの失敗として検出されることを確かめました。v0.3.0 で加えた検査（論理骨格の検査、`pack-context`、`leakage`、`flow`）は、この確認をまだしていません。
 
 比較評価の手順、採点基準、2つの架空の研究データは `evals/` にあります。1つは誤りを仕込んだ下書きで、もう1つは事実を確かめたうえで構成と英文の問題だけを残した下書き（推敲を比べる課題 D 用）です。正解キーは、評価対象から読めないように Skill のフォルダの外に置き、このフォルダの中には置き場所を書いていません。架空の下書きに `paper_audit.py all` を実行し、正解キーで「スクリプトで検出できる」とした誤りがすべて出ることは確認しました。推敲用の下書きでは、58個の数値がすべて資料に見つかり、引用と未解決の印にも問題が無いことを確かめました。通常のプロンプトとの比較評価はまだ行っていません。
