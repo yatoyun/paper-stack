@@ -19,13 +19,7 @@ A table should let a busy reviewer read the verdict in 3 seconds without squinti
 
 ### Pattern T1: Component-Matrix Ablation Table (`\checkmark` grid)
 
-Replace repetitive verbose row names (`Ours w/o A`, `Ours w/o B`, `Ours + A + B`) with compact binary component columns (`\checkmark` vs blank) grouped cleanly with `\cmidrule`:
-
-```latex
-\begin{tabular}{ccc|cc} % <-- WRONG: do not use |; use \cmidrule below!
-```
-
-Correct `booktabs` version (zero vertical rules):
+Replace repetitive verbose row names (`Ours w/o A`, `Ours w/o B`, `Ours + A + B`) with compact binary component columns (`\checkmark` vs blank). Group the columns with `\cmidrule`, not vertical rules (`|`):
 
 ```latex
 \begin{table}[t]

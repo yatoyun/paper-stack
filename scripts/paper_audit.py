@@ -195,6 +195,23 @@ def skip_space(text: str, i: int) -> int:
     return i
 
 
+def braced_arg(text: str, i: int) -> tuple[int, str] | None:
+    """For a command name that ends at text[i], skip optional `[...]` arguments and read the
+    `{...}` argument as a balanced group: (index after it, its inner text), or None."""
+    i = skip_space(text, i)
+    while i < len(text) and text[i] == "[":
+        end = group_end(text, i)
+        if end == -1:
+            return None
+        i = skip_space(text, end)
+    if i >= len(text) or text[i] != "{":
+        return None
+    end = group_end(text, i)
+    if end == -1:
+        return None
+    return end, text[i + 1 : end - 1]
+
+
 def consume_args(text: str, i: int, braces: int | None, openers: str = "[{") -> int:
     """Consume optional [..] args and `braces` {..} args (None: all args)."""
     taken = 0
@@ -2023,13 +2040,40 @@ def normalize_section_key(name: str) -> str:
     return cleaned
 
 
-def section_contract_for(name: str) -> dict[str, object]:
+# Matched as substrings, so "Ablation Study", "Results and Discussion", "Our Approach" and "Method Overview" resolve too.
+RESULT_SECTION_WORDS = ("result", "experiment", "ablation", "evaluation")
+METHOD_SECTION_WORDS = ("method", "approach", "framework")
+_SETUP_TERM = (
+    r"(?:experimental\s+)?(?:setups?|settings?|implementation(?:\s+details)?|training(?:\s+details)?|datasets?|"
+    r"benchmarks?|metrics?|evaluation\s+(?:protocols?|metrics?|setups?|settings?)|baselines?|hyper-?parameters?)"
+)
+# "Experimental Setup", "Datasets and Evaluation Metrics", "Implementation Details", "Datasets \& Metrics".
+_SETUP_TERMS = rf"{_SETUP_TERM}(?:\s*(?:,|\\?&|\band\b)\s*{_SETUP_TERM})*"
+SETUP_TITLE_RE = re.compile(rf"\s*{_SETUP_TERMS}\s*\.?\s*", re.I)
+
+
+def section_contract_key(name: str) -> str | None:
+    """The SECTION_CONTRACTS key a section name resolves to, or None for setup-like and unknown sections.
+    `pack-context` and `leakage` both use it, so a section gets the same rules in its brief and its checks."""
     key = normalize_section_key(name)
     if key in SECTION_CONTRACTS:
-        return SECTION_CONTRACTS[key]
-    for k, v in SECTION_CONTRACTS.items():
+        return key
+    if SETUP_TITLE_RE.fullmatch(key):
+        return None
+    for k in SECTION_CONTRACTS:
         if k in key:
-            return v
+            return k
+    if any(word in key for word in RESULT_SECTION_WORDS):
+        return "results"
+    if any(word in key for word in METHOD_SECTION_WORDS):
+        return "method"
+    return None
+
+
+def section_contract_for(name: str) -> dict[str, object]:
+    key = section_contract_key(name)
+    if key is not None:
+        return SECTION_CONTRACTS[key]
     return {
         "max_zoom": "L4",
         "isolate": False,
@@ -2487,9 +2531,6 @@ ABST_PROPOSE_FIRST_RE = re.compile(
     r"^\s*(?:in this (?:paper|work|study),?\s+)?we\s+(?:propose|present|introduce|develop|design|build)\b",
     re.I,
 )
-METHOD_SECTIONS = {"method", "approach", "methodology", "framework", "proposed method"}
-# Matched as substrings, so "Ablation Study" and "Results and Discussion" count too.
-RESULT_SECTION_WORDS = ("result", "experiment", "ablation", "evaluation")
 
 
 def line_at(text: str, pos: int) -> int:
@@ -2509,12 +2550,25 @@ def reported_numbers(prose: str, start: int, end: int) -> int:
 FLOAT_ENV_RE = re.compile(r"\\begin\{(table|figure)(\*?)\}.*?\\end\{\1\2\}", re.S)
 # A run-in heading such as `\paragraph{Setup.}`, `\textbf{Implementation details:}` or `Datasets.`; a sentence
 # that merely starts with "Training ..." is still results prose.
-SETUP_PARA_RE = re.compile(
-    r"^\s*(?:\\(?:paragraph\*?|textbf|textit|emph)\{\s*)?(?:experimental\s+)?(?:setup|settings?|"
-    r"implementation(?:\s+details)?|training(?:\s+details)?|datasets?|metrics?|evaluation\s+(?:protocol|metrics?)|"
-    r"baselines?|hyper-?parameters?)\s*[.:}]",
-    re.I,
-)
+SETUP_PARA_RE = re.compile(rf"^\s*(?:\\(?:paragraph\*?|textbf|textit|emph)\{{\s*)?{_SETUP_TERMS}\s*[.:}}]", re.I)
+HEADING_CMD_RE = re.compile(r"\\(?P<sub>(?:sub)*)section\*?(?![A-Za-z])")
+
+
+def setup_spans(raw: str) -> list[tuple[int, int]]:
+    """Text under a setup-like heading (`\\subsection{Experimental Setup}`, `\\subsubsection{Implementation
+    Details}`), from the heading to the next heading of the same or a higher level."""
+    heads = []
+    for m in HEADING_CMD_RE.finditer(raw):
+        arg = braced_arg(raw, m.end())
+        if arg is not None:
+            title = re.sub(r"\\label\{[^{}]*\}", " ", arg[1])
+            heads.append((m.start(), arg[0], len(m.group("sub")) // 3, title))
+    spans = []
+    for k, (_, head_end, level, title) in enumerate(heads):
+        if SETUP_TITLE_RE.fullmatch(title):
+            stop = next((start for start, _, lvl, _ in heads[k + 1 :] if lvl <= level), len(raw))
+            spans.append((head_end, stop))
+    return spans
 TABULAR_BEGIN_RE = re.compile(r"\\begin\{(tabular\*?|tabularx|tabulary|longtable)\}")
 
 
@@ -2549,8 +2603,9 @@ def check_leakage(docs: list[Doc], section: str) -> list[Item]:
     is_no_l4 = sec_key in NO_L4_SECTIONS
     is_rw = sec_key == "related work"
     is_concl = sec_key in ("conclusion", "discussion")
-    is_method = sec_key in METHOD_SECTIONS
-    is_result = any(word in sec_key for word in RESULT_SECTION_WORDS)
+    contract_key = section_contract_key(section)
+    is_method = contract_key == "method"
+    is_result = contract_key in ("experiments", "results", "ablation")
 
     for doc in docs:
         # Captions and cells are not results prose: `tables` checks them.
@@ -2559,6 +2614,7 @@ def check_leakage(docs: list[Doc], section: str) -> list[Item]:
             if is_result
             else []
         )
+        setup_ranges = setup_spans(doc.raw) if is_result else []
         if sec_key == "abstract":
             ab_sents = split_sentences(doc.prose, 0, len(doc.prose))
             if ab_sents:
@@ -2690,8 +2746,9 @@ def check_leakage(docs: list[Doc], section: str) -> list[Item]:
 
             if is_result and not any(s <= p_start < e for s, e in table_spans):
                 prose_para = doc.prose[p_start:p_end]
-                # Setup, dataset and implementation paragraphs list settings, not results to interpret.
-                is_setup = bool(SETUP_PARA_RE.match(raw_para))
+                # Setup, dataset and implementation paragraphs list settings, not results to interpret:
+                # a run-in `\paragraph{Setup.}`, or any paragraph under `\subsection{Experimental Setup}`.
+                is_setup = bool(SETUP_PARA_RE.match(raw_para)) or any(s <= p_end - 1 < e for s, e in setup_ranges)
                 for s_start, s_end in split_sentences(doc.prose, p_start, p_end):
                     n_nums = reported_numbers(doc.prose, s_start, s_end)
                     if n_nums >= 5 and not is_setup:
@@ -2857,7 +2914,9 @@ def check_flow(docs: list[Doc]) -> list[Item]:
 
 
 TABLE_ENV_RE = re.compile(r"\\begin\{table\*?\}(.*?)\\end\{table\*?\}", re.S)
-CAPTION_RE = re.compile(r"\\caption(?:\[[^\]]*\])?\{((?:[^{}]|\{[^{}]*\})*)\}", re.S)
+CAPTION_CMD_RE = re.compile(r"\\caption\*?(?![A-Za-z])")
+# `\\`, `\\*`, and either with a row-spacing argument such as `\\[2pt]`.
+ROW_SEP_RE = re.compile(r"\\\\\*?(?:\s*\[[^\]]*\])?")
 METRIC_HEADER_RE = re.compile(
     r"\b(?:Acc(?:uracy)?|mAP|AP|AUC|F1|PSNR|SSIM|FID|IoU|mIoU|Error|Err|FLOPs|GFLOPs|Params|FPS|Latency|MAE|RMSE|Top-1|Top-5)\b",
     re.I,
@@ -2869,8 +2928,14 @@ VERBOSE_ABL_ROW_RE = re.compile(r"^(?:w/o\b|without\b|ours\s*[+\-]|ours\s+w/|bas
 CELL_DEC_NUM_RE = re.compile(r"^[+\-]?(\d+)\.(\d+)$")
 
 
+CELL_WRAP_RE = re.compile(r"\\(?:textbf|underline|textit|emph|text|mathrm|mathbf|textcolor\{[^{}]*\})\{([^{}]*)\}")
+
+
 def _strip_tex_cell(cell: str) -> str:
-    txt = re.sub(r"\\(?:textbf|underline|textit|emph|text|mathrm|mathbf|textcolor\{[^}]*\})\{([^{}]*)\}", r"\1", cell)
+    # Unwrap from the innermost group outward, so `\textbf{89.123 \textcolor{teal}{(+4.5)}}` reaches `89.123`.
+    txt, n = CELL_WRAP_RE.subn(r"\1", cell)
+    while n:
+        txt, n = CELL_WRAP_RE.subn(r"\1", txt)
     txt = re.sub(r"\\(?:scriptsize|footnotesize|small|tiny|color\{[^}]*\})\b", "", txt)
     txt = txt.replace("$", "").replace(r"\%", "").replace("%", "").strip()
     txt = re.split(r"\\pm|±|\(", txt, maxsplit=1)[0].strip()
@@ -2882,10 +2947,11 @@ def check_tables(docs: list[Doc]) -> list[Item]:
     items: list[Item] = []
     for doc in docs:
         for m_tbl in TABLE_ENV_RE.finditer(doc.raw):
-            m_cap = CAPTION_RE.search(m_tbl.group(0))
-            if m_cap:
-                cap_start = m_tbl.start() + m_cap.start()
-                cap_clean = re.sub(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])?", " ", m_cap.group(1))
+            m_cap = CAPTION_CMD_RE.search(doc.raw, m_tbl.start(), m_tbl.end())
+            cap = braced_arg(doc.raw, m_cap.end()) if m_cap else None
+            if cap:
+                cap_start, (cap_end, cap_text) = m_cap.start(), cap
+                cap_clean = re.sub(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])?", " ", cap_text)
                 cap_words = re.findall(r"[A-Za-z0-9]+", cap_clean)
                 if len(cap_words) < 6:
                     items.append(
@@ -2894,7 +2960,7 @@ def check_tables(docs: list[Doc]) -> list[Item]:
                             "info",
                             f"{doc.name}:{line_at(doc.raw, m_tbl.start())}",
                             f"[TABLE-WEAK-CAPTION] Table caption has only {len(cap_words)} words: lead with a takeaway sentence and state defaults/metrics",
-                            excerpt(doc.raw, cap_start, min(m_tbl.start() + m_cap.end(), cap_start + 80)),
+                            excerpt(doc.raw, cap_start, min(cap_end, cap_start + 80)),
                         )
                     )
 
@@ -2929,7 +2995,7 @@ def check_tables(docs: list[Doc]) -> list[Item]:
                     )
                 )
 
-            raw_rows = [r.strip() for r in re.split(r"\\\\", tbody) if r.strip()]
+            raw_rows = [r.strip() for r in ROW_SEP_RE.split(tbody) if r.strip()]
             data_rows: list[list[str]] = []
             for rr in raw_rows:
                 rr_clean = re.sub(r"\\(?:toprule|midrule|bottomrule|hline|cmidrule(?:\([^)]*\))?\{[^}]*\}|rowcolor\{[^}]*\}|cline\{[^}]*\})", "", rr).strip()

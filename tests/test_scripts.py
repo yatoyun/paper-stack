@@ -1823,11 +1823,13 @@ class LogicSkeletonIsolationAndAudit(Base):
             \end{equation}
             """,
         )
-        res = run(AUDIT, "leakage", "method_cues.tex", "--section", "Method", "--json", cwd=self.dir)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        bp = [i for i in json.loads(res.stdout)["checks"]["leakage"] if "[METHOD-BOILERPLATE-EQ]" in i["message"]]
         # A standard loss named `\mathcal{L}_{cls}` is still boilerplate; a total loss that adds a new term is not.
-        self.assertEqual([i["location"] for i in bp], ["method_cues.tex:9", "method_cues.tex:13"], bp)
+        # Method sections under other common names get the same checks.
+        for section in ("Method", "Method Overview", "Our Approach"):
+            res = run(AUDIT, "leakage", "method_cues.tex", "--section", section, "--json", cwd=self.dir)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            bp = [i for i in json.loads(res.stdout)["checks"]["leakage"] if "[METHOD-BOILERPLATE-EQ]" in i["message"]]
+            self.assertEqual([i["location"] for i in bp], ["method_cues.tex:9", "method_cues.tex:13"], (section, bp))
 
     def test_results_number_dump_overprecision_and_no_takeaway(self) -> None:
         self.write(
@@ -1920,6 +1922,30 @@ class LogicSkeletonIsolationAndAudit(Base):
         self.assertEqual(res_setup.returncode, 0, res_setup.stderr)
         setup_found = [(i["location"], i["message"].split("]")[0] + "]") for i in json.loads(res_setup.stdout)["checks"]["leakage"]]
         self.assertEqual(setup_found, [("results_setup.tex:17", "[RESULT-NO-TAKEAWAY]")])
+
+        # Everything under a setup heading is setup, down to its own sub-subsections, until the next
+        # heading of the same or a higher level. A section named like a setup heading gets no results checks.
+        self.write(
+            "results_setup_sub.tex",
+            r"""
+            \section{Experiments}
+            \subsection{Experimental Setup}\label{sec:setup}
+            We use 3 datasets with 2,400, 1,200 and 800 images, a batch size of 16, 80 epochs and 5 seeds for every run.
+
+            \subsubsection{Backbone}
+            The encoder has 4 stages with 64, 128, 256 and 512 channels and 2 heads.
+
+            \subsection{Main Results}
+            Our method reaches 41.2 mIoU at night, 47.9 at dusk, 61.0 by day and 52.3 on average.
+            """,
+        )
+        res_sub = run(AUDIT, "leakage", "results_setup_sub.tex", "--section", "Experiments", "--json", cwd=self.dir)
+        self.assertEqual(res_sub.returncode, 0, res_sub.stderr)
+        sub_found = [(i["location"], i["message"].split("]")[0] + "]") for i in json.loads(res_sub.stdout)["checks"]["leakage"]]
+        self.assertEqual(sub_found, [("results_setup_sub.tex:9", "[RESULT-NO-TAKEAWAY]")])
+        res_named = run(AUDIT, "leakage", "results_dump.tex", "--section", "Experimental Setup", "--json", cwd=self.dir)
+        self.assertEqual(res_named.returncode, 0, res_named.stderr)
+        self.assertEqual(json.loads(res_named.stdout)["checks"]["leakage"], [])
 
     def test_tables_static_craftsmanship_linter(self) -> None:
         self.write(
@@ -2033,6 +2059,55 @@ class LogicSkeletonIsolationAndAudit(Base):
         wo_items = json.loads(res_wo.stdout)["checks"]["tables"]
         self.assertEqual([i["message"].split("]")[0] + "]" for i in wo_items], ["[TABLE-ABLATION-VERBOSE]"], wo_items)
 
+        # Real-world LaTeX: row spacing after `\\`, nested decorations in a cell, and nested braces in a caption.
+        self.write(
+            "edge_cases.tex",
+            r"""
+            \begin{tabular}{lc}
+            \toprule
+            Method & Acc $\uparrow$ \\[2pt]
+            Baseline & 80.4 \\[2pt]
+            w/o Module A & 82.1 \\*[1pt]
+            w/o Module B & 82.9 \\ [2pt]
+            Ours & \textbf{84.2} \\
+            \bottomrule
+            \end{tabular}
+
+            \begin{tabular}{lc}
+            \toprule
+            Method & Acc $\uparrow$ \\
+            \midrule
+            A & 84.1 \\
+            B & 85.0 \\
+            Ours & \textbf{89.123 \textcolor{teal}{(+4.5)}} \\
+            \bottomrule
+            \end{tabular}
+
+            \begin{table}[t]
+            \caption{\textbf{Ablation on $\text{AUC}_{\text{frame}}$.}}
+            \begin{tabular}{lc}
+            \toprule
+            Method & AUC $\uparrow$ \\
+            \midrule
+            A & \textbf{84.1} \\
+            \bottomrule
+            \end{tabular}
+            \end{table}
+            """,
+        )
+        res_edge = run(AUDIT, "tables", "edge_cases.tex", "--json", cwd=self.dir)
+        self.assertEqual(res_edge.returncode, 0, res_edge.stderr)
+        edge = sorted((i["location"], i["message"].split("]")[0] + "]") for i in json.loads(res_edge.stdout)["checks"]["tables"])
+        self.assertEqual(
+            edge,
+            [
+                ("edge_cases.tex:1", "[TABLE-ABLATION-VERBOSE]"),
+                ("edge_cases.tex:11", "[TABLE-PRECISION]"),
+                ("edge_cases.tex:11", "[TABLE-PRECISION]"),
+                ("edge_cases.tex:21", "[TABLE-WEAK-CAPTION]"),
+            ],
+        )
+
 
     def test_pack_context_method_and_ablation_briefs_carry_writing_rules(self) -> None:
         self.write(
@@ -2046,10 +2121,10 @@ class LogicSkeletonIsolationAndAudit(Base):
             ## Sections
             | Section | Max zoom | Negative constraints |
             |---|---|---|
-            | Method | L4 | - |
+            | Our Approach | L4 | - |
             | Ablation Study | L4 | - |
 
-            ## Paragraphs: Method
+            ## Paragraphs: Our Approach
             | ID | Role | Topic sentence | Bridge | Given | New | Claims and evidence | Ends with | Next |
             |---|---|---|---|---|---|---|---|---|
             | P-m-1 | Component | The gate weighs each frame by its motion. | - | - | Gate | - | Gate | - |
@@ -2060,7 +2135,8 @@ class LogicSkeletonIsolationAndAudit(Base):
             | P-a-1 | Result | Removing the gate hurts night scenes most. | - | Gate | Drop | - | Drop | - |
             """,
         )
-        method = run(AUDIT, "pack-context", "--section", "Method", "--allow-unconfirmed", cwd=self.dir)
+        # "Our Approach" is a Method section: its brief carries the Method rules.
+        method = run(AUDIT, "pack-context", "--section", "Our Approach", "--allow-unconfirmed", cwd=self.dir)
         self.assertEqual(method.returncode, 0, method.stderr)
         self.assertIn("1-3 core novel mechanisms", method.stdout)
         self.assertIn("standard off-the-shelf operations", method.stdout)
