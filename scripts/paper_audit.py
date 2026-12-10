@@ -1932,18 +1932,32 @@ def lint_state(directory: Path) -> list[Item]:
 VALID_ZOOM_LEVELS = {"l1", "l2", "l3", "l4"}
 NO_L4_SECTIONS = {"abstract", "introduction", "intro", "related work", "related works"}
 
+RESULTS_ROLE = (
+    "Answer each thread's question with controlled comparisons, variance, and limiting results. Tables hold the exact numbers; "
+    "each paragraph opens with the question or the finding, gives the key delta at 1-decimal precision, and closes with the "
+    "'So what?': what the result confirms, narrows, or refutes."
+)
+RESULTS_FORBIDDEN = (
+    "Reciting table cells in prose (5+ numbers in one sentence, percentages or scores with 2+ decimal places); numeric paragraphs "
+    "without an interpretation; re-explaining Method internals (use at most a one-clause reminder pointing to the Method section)."
+)
 SECTION_CONTRACTS: dict[str, dict[str, object]] = {
     "abstract": {
         "max_zoom": "L3",
         "isolate": True,
-        "role": "Compress problem, prior-work limitation, core idea, and headline result into one self-contained arc.",
-        "forbidden": "Architecture details, internal module names, loss decompositions, hyperparameters, step-by-step pipelines.",
+        "role": "Walk a general CV/ML reader through the 5-beat funnel, about one sentence per beat (beats 2 and 3 may share one): "
+        "(1) topic & motivation -> (2) dominant paradigm -> (3) failure mode & root cause -> (4) key insight -> (5) conceptual approach & empirical payoff.",
+        "forbidden": "Opening with 'We propose/present ...' before the topic and the problem are grounded; architecture details, internal module names, "
+        "loss decompositions, hyperparameters, step-by-step pipelines, undefined acronyms.",
     },
     "introduction": {
         "max_zoom": "L3",
         "isolate": True,
-        "role": "Sell Why (observed problem and root cause) and What (insight, conceptual design, contributions, scope) along L1 -> L2 -> L3.",
-        "forbidden": "How (implementation steps), display equations/formulas, loss breakdowns, module internals, hyperparameters, pipeline walkthroughs.",
+        "role": "Onboard a non-specialist reader along L1 -> L2 -> L3 through the 5-beat funnel: (1) topic & real-world motivation, "
+        "(2) dominant paradigm, (3) failure mode & intuitive root cause, (4) key insight & why it fixes that cause, "
+        "(5) conceptual approach, contributions (max 3), and headline payoff.",
+        "forbidden": "Jumping from 'Task X is important' straight to 'We propose Y'; How (implementation steps), display equations/formulas, "
+        "loss breakdowns, module internals, hyperparameters, pipeline walkthroughs.",
     },
     "related work": {
         "max_zoom": "L3",
@@ -1954,20 +1968,29 @@ SECTION_CONTRACTS: dict[str, dict[str, object]] = {
     "method": {
         "max_zoom": "L4",
         "isolate": False,
-        "role": "Sole home for formalization, procedure, and design assumptions (pair text, equation, and figure for core concepts).",
-        "forbidden": "Repeating long motivational background from Introduction; stating untested design intent as an established mechanism.",
+        "role": "Sole home for formalization, procedure, and design assumptions. Give the intuition before the math, and reserve numbered "
+        "display equations for the 1-3 core novel mechanisms, each paired with its plain-language intuition and a figure pointer.",
+        "forbidden": "Numbered display equations for standard off-the-shelf operations (LayerNorm, MLP, Softmax, ReLU/GELU, linear projections, "
+        "standard cross-entropy/MSE): keep them in prose or inline notation; repeating long motivational background from Introduction; "
+        "stating untested design intent as an established mechanism.",
     },
     "experiments": {
         "max_zoom": "L4",
         "isolate": False,
-        "role": "Answer each thread's question with controlled comparisons, variance, and limiting results.",
-        "forbidden": "Re-explaining Method internals (use at most a one-clause reminder pointing to the Method section).",
+        "role": RESULTS_ROLE,
+        "forbidden": RESULTS_FORBIDDEN,
     },
     "results": {
         "max_zoom": "L4",
         "isolate": False,
-        "role": "Answer each thread's question with controlled comparisons, variance, and limiting results.",
-        "forbidden": "Re-explaining Method internals (use at most a one-clause reminder pointing to the Method section).",
+        "role": RESULTS_ROLE,
+        "forbidden": RESULTS_FORBIDDEN,
+    },
+    "ablation": {
+        "max_zoom": "L4",
+        "isolate": False,
+        "role": RESULTS_ROLE,
+        "forbidden": RESULTS_FORBIDDEN,
     },
     "discussion": {
         "max_zoom": "L3",
@@ -2446,14 +2469,18 @@ BOILERPLATE_OP_RE = re.compile(
 NOVEL_MATH_CUE_RE = re.compile(
     r"\\(?:sum|prod|int|arg\s*min|arg\s*max|min|max|inf|sup|mathbb|mathcal|partial|nabla|forall|exists|propto|odot|otimes)(?![A-Za-z])",
 )
-PROSE_OVERPREC_PCT_RE = re.compile(r"(?<![A-Za-z0-9_])\d+\.\d{3,}\s*(?:\\?%|percent\b)", re.I)
+# Prose values with more decimals than the 1 the principle allows: percentages and points at any scale, and
+# 0-100 scores followed by a metric name. 0.93 AUC and 32.45 dB keep their usual two decimals.
+PROSE_OVERPREC_RE = re.compile(
+    r"(?<![\w.])(?:\d+\.(?P<pct>\d{2,})\s*(?:\\?%|percent\b|pp\b|points?\b)"
+    r"|\d{2,3}\.(?P<score>\d{2,})\s*(?:mAP|AP(?:50|75|[SML])?|mIoU|IoU|AUC|F1|acc(?:uracy)?|top-?[15])\b)",
+    re.I,
+)
+# Interpretation, not comparison: "outperforms", "improves" or "while" restate a result without saying what it means.
 TAKEAWAY_CUE_RE = re.compile(
-    r"\b(?:suggest|suggests|suggested|confirm|confirms|confirmed|indicate|indicates|indicated|"
-    r"demonstrate|demonstrates|demonstrated|because|due to|gain|gains|drop|drops|dropped|"
-    r"degrad\w*|improv\w*|outperform\w*|trade[- ]?off|bottleneck|however|whereas|while|unlike|"
-    r"consistent\w*|essential|critical|marginal\w*|saturat\w*|limit\w*|cost|faster|slower|"
-    r"halv\w*|gap|reveal\w*|verif\w*|validat\w*|attribut\w*|explain\w*|benefit\w*|hurt\w*|"
-    r"insufficient|complement\w*|crucial|negligible|dominat\w*|bottleneck|redundant)\b",
+    r"\b(?:suggest\w*|confirm\w*|indicat\w*|reveal\w*|impl(?:y|ies|ied)|means?\s+that|because|due\s+to|"
+    r"attribut\w*|explain\w*|consistent\s+with|therefore|thus|hence|trade[- ]?off|bottleneck|essential|"
+    r"critical|crucial|insufficient|redundant|negligible|complementary|saturat\w*)\b",
     re.I,
 )
 ABST_PROPOSE_FIRST_RE = re.compile(
@@ -2461,7 +2488,8 @@ ABST_PROPOSE_FIRST_RE = re.compile(
     re.I,
 )
 METHOD_SECTIONS = {"method", "approach", "methodology", "framework", "proposed method"}
-RESULT_SECTIONS = {"results", "result", "experiments", "experiment", "ablation", "ablations", "evaluation", "experimental results"}
+# Matched as substrings, so "Ablation Study" and "Results and Discussion" count too.
+RESULT_SECTION_WORDS = ("result", "experiment", "ablation", "evaluation")
 
 
 def line_at(text: str, pos: int) -> int:
@@ -2478,6 +2506,15 @@ def reported_numbers(prose: str, start: int, end: int) -> int:
     )
 
 
+FLOAT_ENV_RE = re.compile(r"\\begin\{(table|figure)(\*?)\}.*?\\end\{\1\2\}", re.S)
+# A run-in heading such as `\paragraph{Setup.}`, `\textbf{Implementation details:}` or `Datasets.`; a sentence
+# that merely starts with "Training ..." is still results prose.
+SETUP_PARA_RE = re.compile(
+    r"^\s*(?:\\(?:paragraph\*?|textbf|textit|emph)\{\s*)?(?:experimental\s+)?(?:setup|settings?|"
+    r"implementation(?:\s+details)?|training(?:\s+details)?|datasets?|metrics?|evaluation\s+(?:protocol|metrics?)|"
+    r"baselines?|hyper-?parameters?)\s*[.:}]",
+    re.I,
+)
 TABULAR_BEGIN_RE = re.compile(r"\\begin\{(tabular\*?|tabularx|tabulary|longtable)\}")
 
 
@@ -2513,10 +2550,15 @@ def check_leakage(docs: list[Doc], section: str) -> list[Item]:
     is_rw = sec_key == "related work"
     is_concl = sec_key in ("conclusion", "discussion")
     is_method = sec_key in METHOD_SECTIONS
-    is_result = sec_key in RESULT_SECTIONS
+    is_result = any(word in sec_key for word in RESULT_SECTION_WORDS)
 
     for doc in docs:
-        table_spans = [(s, e) for s, e, _, _ in tabular_blocks(doc.raw)] if is_result else []
+        # Captions and cells are not results prose: `tables` checks them.
+        table_spans = (
+            [(s, e) for s, e, _, _ in tabular_blocks(doc.raw)] + [m.span() for m in FLOAT_ENV_RE.finditer(doc.raw)]
+            if is_result
+            else []
+        )
         if sec_key == "abstract":
             ab_sents = split_sentences(doc.prose, 0, len(doc.prose))
             if ab_sents:
@@ -2646,13 +2688,13 @@ def check_leakage(docs: list[Doc], section: str) -> list[Item]:
                         )
                     )
 
-            if is_result:
+            if is_result and not any(s <= p_start < e for s, e in table_spans):
                 prose_para = doc.prose[p_start:p_end]
-                p_words = words(prose_para)
-                sents = split_sentences(doc.prose, p_start, p_end)
-                for s_start, s_end in sents:
+                # Setup, dataset and implementation paragraphs list settings, not results to interpret.
+                is_setup = bool(SETUP_PARA_RE.match(raw_para))
+                for s_start, s_end in split_sentences(doc.prose, p_start, p_end):
                     n_nums = reported_numbers(doc.prose, s_start, s_end)
-                    if n_nums >= 5:
+                    if n_nums >= 5 and not is_setup:
                         ln = line_at(doc.raw, s_start)
                         items.append(
                             Item(
@@ -2663,39 +2705,40 @@ def check_leakage(docs: list[Doc], section: str) -> list[Item]:
                                 excerpt(doc.raw, s_start, min(s_end, s_start + 90)),
                             )
                         )
-                for m_op in PROSE_OVERPREC_PCT_RE.finditer(raw_para):
+                for m_op in PROSE_OVERPREC_RE.finditer(raw_para):
                     pos = p_start + m_op.start()
-                    if any(s <= pos < e for s, e in table_spans):
-                        continue  # table cells are checked by `tables`
                     ln = line_at(doc.raw, pos)
+                    places = len(m_op.group("pct") or m_op.group("score"))
                     items.append(
                         Item(
                             "leakage",
                             "warning",
                             f"{doc.name}:{ln}",
-                            f"[RESULT-OVERPRECISION] Percentage `{m_op.group(0).strip()}` uses 3+ decimal places in prose: use 1 decimal in narrative prose and keep exact precision in tables",
+                            f"[RESULT-OVERPRECISION] `{m_op.group(0).strip()}` uses {places} decimal places in prose: give 1 decimal in narrative prose and keep exact precision in tables",
                             excerpt(doc.raw, pos, p_start + m_op.end()),
                         )
                     )
-                if len(sents) >= 2 and len(p_words) >= 25:
-                    if reported_numbers(doc.prose, p_start, p_end) >= 4 and not TAKEAWAY_CUE_RE.search(prose_para):
-                        ln = line_at(doc.raw, p_start)
-                        items.append(
-                            Item(
-                                "leakage",
-                                "info",
-                                f"{doc.name}:{ln}",
-                                "[RESULT-NO-TAKEAWAY] Numeric Results/Ablation paragraph reports scores without a comparative takeaway or interpretation ('So what?')",
-                                excerpt(doc.raw, p_start, min(p_end, p_start + 90)),
-                            )
+                if not is_setup and reported_numbers(doc.prose, p_start, p_end) >= 4 and not TAKEAWAY_CUE_RE.search(prose_para):
+                    ln = line_at(doc.raw, p_start)
+                    items.append(
+                        Item(
+                            "leakage",
+                            "info",
+                            f"{doc.name}:{ln}",
+                            "[RESULT-NO-TAKEAWAY] Numeric Results/Ablation paragraph reports scores without an interpretation ('So what?'): say what the result confirms, narrows, or refutes",
+                            excerpt(doc.raw, p_start, min(p_end, p_start + 90)),
                         )
+                    )
 
         if is_method:
             eq_blocks = list(DISPLAY_MATH_BLOCK_RE.finditer(doc.raw))
             for m_eq in eq_blocks:
                 body = next((g for g in m_eq.groups()[1:] if g is not None), "")
                 body_clean = re.sub(r"\\label\{[^}]*\}", "", body).strip()
-                if len(body_clean) <= 140 and BOILERPLATE_OP_RE.search(body_clean) and not NOVEL_MATH_CUE_RE.search(body_clean):
+                # Look for novel math only right of the first `=`: the defined symbol is usually `\mathcal{L}_{...}`,
+                # which would otherwise excuse a plain `\mathcal{L}_{cls} = \mathrm{CE}(\hat{y}, y)`.
+                rhs = body_clean.split("=", 1)[-1]
+                if len(body_clean) <= 140 and BOILERPLATE_OP_RE.search(rhs) and not NOVEL_MATH_CUE_RE.search(rhs):
                     ln = line_at(doc.raw, m_eq.start())
                     items.append(
                         Item(
@@ -2941,7 +2984,8 @@ def check_tables(docs: list[Doc]) -> list[Item]:
                 )
 
             verbose_abl_rows = sum(1 for r in numeric_rows if r and VERBOSE_ABL_ROW_RE.match(_strip_tex_cell(r[0])))
-            if verbose_abl_rows >= 3 and not CHECKMARK_CUE_RE.search(tbody):
+            # Two `w/o` rows already make the common Baseline / w/o A / w/o B / Ours table.
+            if verbose_abl_rows >= 2 and not CHECKMARK_CUE_RE.search(tbody):
                 items.append(
                     Item(
                         "tables",

@@ -1545,6 +1545,8 @@ class LogicSkeletonIsolationAndAudit(Base):
         packet = out_file.read_text(encoding="utf-8")
         self.assertIn("# Isolated Context Packet: Introduction", packet)
         self.assertIn("Max zoom:** `L3`", packet)
+        # The isolated writer sees the 5-beat funnel, not a "compress it" role.
+        self.assertIn("5-beat funnel", packet)
         self.assertIn("C1", packet)
         self.assertIn("84.2", packet)
         self.assertIn("[isolated — use Key numbers only]", packet)
@@ -1811,12 +1813,21 @@ class LogicSkeletonIsolationAndAudit(Base):
             \begin{equation}
             z = \mathrm{LN}(x) + \mathrm{MLP}(\mathrm{LN}(x))
             \end{equation}
+
+            \begin{equation}
+            \mathcal{L}_{\mathrm{cls}} = \mathrm{CE}(\hat{y}, y)
+            \end{equation}
+
+            \begin{equation}
+            \mathcal{L} = \mathrm{CE}(\hat{y}, y) + \lambda \mathcal{L}_{\mathrm{align}}
+            \end{equation}
             """,
         )
         res = run(AUDIT, "leakage", "method_cues.tex", "--section", "Method", "--json", cwd=self.dir)
         self.assertEqual(res.returncode, 0, res.stderr)
         bp = [i for i in json.loads(res.stdout)["checks"]["leakage"] if "[METHOD-BOILERPLATE-EQ]" in i["message"]]
-        self.assertEqual([i["location"] for i in bp], ["method_cues.tex:9"], bp)
+        # A standard loss named `\mathcal{L}_{cls}` is still boilerplate; a total loss that adds a new term is not.
+        self.assertEqual([i["location"] for i in bp], ["method_cues.tex:9", "method_cues.tex:13"], bp)
 
     def test_results_number_dump_overprecision_and_no_takeaway(self) -> None:
         self.write(
@@ -1862,6 +1873,53 @@ class LogicSkeletonIsolationAndAudit(Base):
         res_names = run(AUDIT, "leakage", "results_names.tex", "--section", "Results", "--json", cwd=self.dir)
         self.assertEqual(res_names.returncode, 0, res_names.stderr)
         self.assertEqual(json.loads(res_names.stdout)["checks"]["leakage"], [])
+
+        # The usual over-precise sentence: 2-decimal percentages and "outperforming" in place of a takeaway.
+        # A section named "Ablation Study" gets the same checks; 0.93 AUC and 32.45 dB keep their usual decimals.
+        self.write(
+            "results_dump.tex",
+            r"""
+            Our method achieves 84.23\% accuracy, outperforming Baseline A (81.47\%), Baseline B (79.82\%), and Baseline C (78.91\%).
+
+            AUC rises from 0.91 to 0.93 and PSNR from 32.41 dB to 32.45 dB, which suggests that the gate mainly sharpens boundaries.
+            """,
+        )
+        res_dump = run(AUDIT, "leakage", "results_dump.tex", "--section", "Ablation Study", "--json", cwd=self.dir)
+        self.assertEqual(res_dump.returncode, 0, res_dump.stderr)
+        found = sorted((i["location"], i["message"].split("]")[0] + "]") for i in json.loads(res_dump.stdout)["checks"]["leakage"])
+        self.assertEqual(
+            found,
+            [("results_dump.tex:1", "[RESULT-NO-TAKEAWAY]")] + [("results_dump.tex:1", "[RESULT-OVERPRECISION]")] * 4,
+        )
+
+        # Setup paragraphs and table floats list settings and cells, not results to interpret;
+        # a sentence that merely starts with "Training" is still results prose.
+        self.write(
+            "results_setup.tex",
+            r"""
+            \paragraph{Setup.} All models are trained for 80 epochs on 2,400 images with batch size 16 and 5 seeds.
+
+            \begin{table}[t]
+            \caption{mIoU over 5 seeds at 2 resolutions, 3 splits and 4 noise levels.}
+            \begin{tabular}{lc}
+            \toprule
+            Method & mIoU $\uparrow$ \\
+            \midrule
+            A & 38.4 \\
+            B & 41.2 \\
+            C & 43.0 \\
+            D & \textbf{44.1} \\
+            \bottomrule
+            \end{tabular}
+            \end{table}
+
+            Training with the augmentation gives 41.2 mIoU at night, 47.9 at dusk, 61.0 by day and 52.3 on average.
+            """,
+        )
+        res_setup = run(AUDIT, "leakage", "results_setup.tex", "--section", "Experiments", "--json", cwd=self.dir)
+        self.assertEqual(res_setup.returncode, 0, res_setup.stderr)
+        setup_found = [(i["location"], i["message"].split("]")[0] + "]") for i in json.loads(res_setup.stdout)["checks"]["leakage"]]
+        self.assertEqual(setup_found, [("results_setup.tex:17", "[RESULT-NO-TAKEAWAY]")])
 
     def test_tables_static_craftsmanship_linter(self) -> None:
         self.write(
@@ -1954,6 +2012,62 @@ class LogicSkeletonIsolationAndAudit(Base):
             ],
         )
 
+        # Baseline / w/o A / w/o B / Ours is already worth a \checkmark matrix.
+        self.write(
+            "two_wo_rows.tex",
+            r"""
+            \begin{tabular}{lc}
+            \toprule
+            Method & Acc $\uparrow$ \\
+            \midrule
+            Baseline & 80.4 \\
+            w/o gate & 82.1 \\
+            w/o temporal loss & 82.9 \\
+            Ours & \textbf{84.2} \\
+            \bottomrule
+            \end{tabular}
+            """,
+        )
+        res_wo = run(AUDIT, "tables", "two_wo_rows.tex", "--json", cwd=self.dir)
+        self.assertEqual(res_wo.returncode, 0, res_wo.stderr)
+        wo_items = json.loads(res_wo.stdout)["checks"]["tables"]
+        self.assertEqual([i["message"].split("]")[0] + "]" for i in wo_items], ["[TABLE-ABLATION-VERBOSE]"], wo_items)
+
+
+    def test_pack_context_method_and_ablation_briefs_carry_writing_rules(self) -> None:
+        self.write(
+            ".paper-stack/outline.md",
+            """
+            # Outline
+            lock_version: 1
+            status: draft
+            hash: -
+
+            ## Sections
+            | Section | Max zoom | Negative constraints |
+            |---|---|---|
+            | Method | L4 | - |
+            | Ablation Study | L4 | - |
+
+            ## Paragraphs: Method
+            | ID | Role | Topic sentence | Bridge | Given | New | Claims and evidence | Ends with | Next |
+            |---|---|---|---|---|---|---|---|---|
+            | P-m-1 | Component | The gate weighs each frame by its motion. | - | - | Gate | - | Gate | - |
+
+            ## Paragraphs: Ablation Study
+            | ID | Role | Topic sentence | Bridge | Given | New | Claims and evidence | Ends with | Next |
+            |---|---|---|---|---|---|---|---|---|
+            | P-a-1 | Result | Removing the gate hurts night scenes most. | - | Gate | Drop | - | Drop | - |
+            """,
+        )
+        method = run(AUDIT, "pack-context", "--section", "Method", "--allow-unconfirmed", cwd=self.dir)
+        self.assertEqual(method.returncode, 0, method.stderr)
+        self.assertIn("1-3 core novel mechanisms", method.stdout)
+        self.assertIn("standard off-the-shelf operations", method.stdout)
+        ablation = run(AUDIT, "pack-context", "--section", "Ablation Study", "--allow-unconfirmed", cwd=self.dir)
+        self.assertEqual(ablation.returncode, 0, ablation.stderr)
+        self.assertIn("'So what?'", ablation.stdout)
+        self.assertIn("1-decimal precision", ablation.stdout)
 
     def test_abstract_and_intro_funnel_scaffolding(self) -> None:
         # 1. Abrupt Abstract opening with "We propose..." and only 2 sentences
