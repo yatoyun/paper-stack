@@ -1686,7 +1686,8 @@ def run_gate(directory: Path, lock_only: bool, section: str | None = None) -> tu
     outline = directory / "outline.md"
     if not outline.is_file():
         return False, reasons + [f"{outline} does not exist: run outline"]
-    oh, obody = split_header(read_text(outline))
+    outline_raw = read_text(outline)
+    oh, obody = split_header(outline_raw)
     if oh.get("lock_version", "") != version:
         return False, reasons + [
             f"outline was made for lock version `{oh.get('lock_version', 'missing')}`, but the lock is version "
@@ -1728,7 +1729,7 @@ def run_gate(directory: Path, lock_only: bool, section: str | None = None) -> tu
             f"outline.md has no `## Paragraphs: {section}` table (it has: {', '.join(planned) or 'none'}): "
             "run outline for that section"
         )
-    skel_errors = [i.message for i in outline_skeleton_issues(obody, target_section=section) if i.level == "error"]
+    skel_errors = [i.message for i in outline_skeleton_issues(outline_raw, target_section=section) if i.level == "error"]
     reasons.extend(skel_errors)
     return not reasons, reasons
 
@@ -1748,16 +1749,26 @@ FINDING_HEADING_RE = re.compile(r"^###\s+(F\d+)\b.*$", re.M)
 EVIDENCE_LINE_RE = re.compile(r"^\s*-\s*Evidence\s*:\s*(.*?)\s*$", re.M | re.I)
 
 
+def md_sections_with_lines(text: str) -> list[tuple[str, str, int]]:
+    """Split markdown text by `## Heading` into [(original_heading, raw_body, body_start_line_1based)]."""
+    matches = list(re.finditer(r"^##\s+(.+?)\s*$", text, re.M))
+    out: list[tuple[str, str, int]] = []
+    for i, m in enumerate(matches):
+        heading = m.group(1).strip()
+        start = m.end()
+        if start < len(text) and text[start] == "\r":
+            start += 1
+        if start < len(text) and text[start] == "\n":
+            start += 1
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        start_line = text[:start].count("\n") + 1
+        out.append((heading, text[start:end], start_line))
+    return out
+
+
 def md_sections(text: str) -> dict[str, str]:
     """Split markdown text by `## Heading` into {lowercased heading: body}."""
-    matches = list(re.finditer(r"^##\s+(.+?)\s*$", text, re.M))
-    out: dict[str, str] = {}
-    for i, m in enumerate(matches):
-        start = m.end()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        key = m.group(1).strip().lower()
-        out[key] = text[start:end].strip()
-    return out
+    return {heading.lower(): body.strip() for heading, body, _ in md_sections_with_lines(text)}
 
 
 def parse_claims(claims_path: Path) -> tuple[dict[str, dict[str, str]], list[tuple[dict[str, str], int]]]:
@@ -1850,7 +1861,8 @@ def lint_state(directory: Path) -> list[Item]:
 
     outline_path = directory / "outline.md"
     if outline_path.is_file():
-        _, obody = split_header(read_text(outline_path))
+        outline_raw = read_text(outline_path)
+        _, obody = split_header(outline_raw)
         if claims_by_id:
             for cid in sorted(set(CLAIM_ID_RE.findall(obody)), key=lambda c: int(c[1:])):
                 row = claims_by_id.get(cid)
@@ -1882,7 +1894,7 @@ def lint_state(directory: Path) -> list[Item]:
                         f"Contribution claim(s) not mapped to any `## Paragraphs:` table: {', '.join(missing_contrib)}",
                     )
                 )
-        items.extend(outline_skeleton_issues(obody))
+        items.extend(outline_skeleton_issues(outline_raw))
 
     report_files: list[Path] = []
     if (directory / "interrogation.md").is_file():
@@ -2003,14 +2015,16 @@ def section_contract_for(name: str) -> dict[str, object]:
     }
 
 
-def outline_skeleton_issues(obody: str, target_section: str | None = None) -> list[Item]:
+def outline_skeleton_issues(outline_text: str, target_section: str | None = None) -> list[Item]:
     """Static checks for Logic Skeleton fields in outline.md."""
     items: list[Item] = []
-    secs = md_sections(obody)
+    sec_entries = md_sections_with_lines(outline_text)
 
-    sec_table = secs.get("sections", "")
-    if sec_table:
-        for row, line_no in table_rows(sec_table):
+    for heading, body_part, start_line in sec_entries:
+        if heading.lower() != "sections":
+            continue
+        for row, rel_line in table_rows(body_part):
+            line_no = start_line + rel_line - 1
             sec_name = row.get("section", "").strip()
             if not sec_name:
                 continue
@@ -2049,27 +2063,41 @@ def outline_skeleton_issues(obody: str, target_section: str | None = None) -> li
                         )
 
     all_para_ids: set[str] = set()
+    seen_para_ids: dict[str, tuple[str, int]] = {}
     para_sections: list[tuple[str, list[tuple[dict[str, str], int]]]] = []
-    for heading, body_part in secs.items():
-        if not heading.startswith("paragraphs:"):
+    for heading, body_part, start_line in sec_entries:
+        if not heading.lower().startswith("paragraphs:"):
             continue
         sec_label = heading.split(":", 1)[1].strip()
-        rows = table_rows(body_part)
-        for row, _ in rows:
+        rows = [(row, start_line + rel_line - 1) for row, rel_line in table_rows(body_part)]
+        for row, line_no in rows:
             pid = row.get("id", "").strip()
             if pid and not is_empty_cell(pid):
+                if pid in seen_para_ids:
+                    prev_sec, prev_line = seen_para_ids[pid]
+                    if target_section is None or same_name(sec_label, target_section) or same_name(prev_sec, target_section):
+                        items.append(
+                            Item(
+                                "lint-state",
+                                "error",
+                                f"outline.md:{line_no}",
+                                f"Duplicate paragraph ID `{pid}` in `{sec_label}` (already defined in `{prev_sec}` at outline.md:{prev_line})",
+                            )
+                        )
+                else:
+                    seen_para_ids[pid] = (sec_label, line_no)
                 all_para_ids.add(pid)
         para_sections.append((sec_label, rows))
 
+    next_edges: dict[str, tuple[str, str, int]] = {}
     for sec_label, rows in para_sections:
-        if target_section is not None and not same_name(sec_label, target_section):
-            continue
+        in_scope = target_section is None or same_name(sec_label, target_section)
         if not rows:
             continue
         headers = set(rows[0][0].keys())
         has_topic = "topic sentence" in headers
         has_bridge = "bridge" in headers
-        if not has_topic or not has_bridge:
+        if in_scope and (not has_topic or not has_bridge):
             missing_cols = [c for c, ok in (("Topic sentence", has_topic), ("Bridge", has_bridge)) if not ok]
             items.append(
                 Item(
@@ -2080,8 +2108,15 @@ def outline_skeleton_issues(obody: str, target_section: str | None = None) -> li
                 )
             )
         for idx, (row, line_no) in enumerate(rows):
-            pid = row.get("id", "").strip() or f"row-{idx + 1}"
+            raw_pid = row.get("id", "").strip()
+            pid = raw_pid or f"row-{idx + 1}"
             loc = f"outline.md:{line_no}"
+            nxt = row.get("next", "").strip()
+            has_next = not is_empty_cell(nxt) and nxt.lower() not in ("end", "last")
+            if raw_pid and not is_empty_cell(raw_pid) and has_next and nxt in all_para_ids and raw_pid not in next_edges:
+                next_edges[raw_pid] = (nxt, sec_label, line_no)
+            if not in_scope:
+                continue
             if has_topic and is_empty_cell(row.get("topic sentence", "")):
                 items.append(
                     Item(
@@ -2091,8 +2126,6 @@ def outline_skeleton_issues(obody: str, target_section: str | None = None) -> li
                         f"Paragraph `{pid}` in `{sec_label}` has empty `Topic sentence`: lock 1-sentence claim before drafting",
                     )
                 )
-            nxt = row.get("next", "").strip()
-            has_next = not is_empty_cell(nxt) and nxt.lower() not in ("end", "last")
             is_last = idx == len(rows) - 1
             if has_bridge and (has_next or not is_last) and is_empty_cell(row.get("bridge", "")):
                 items.append(
@@ -2112,32 +2145,105 @@ def outline_skeleton_issues(obody: str, target_section: str | None = None) -> li
                         f"Paragraph `{pid}` in `{sec_label}` points `Next` to `{nxt}`, which is not defined in outline.md",
                     )
                 )
-    return items
 
+    # Detect cycles in paragraph `Next` links (including self-loops)
+    visited_global: set[str] = set()
+    reported_cycles: set[frozenset[str]] = set()
+    for start_pid in next_edges:
+        if start_pid in visited_global:
+            continue
+        path: list[str] = []
+        pos: dict[str, int] = {}
+        cur: str | None = start_pid
+        while cur is not None and cur in next_edges:
+            if cur in pos:
+                cycle = path[pos[cur] :] + [cur]
+                cycle_key = frozenset(cycle[:-1])
+                if cycle_key not in reported_cycles:
+                    reported_cycles.add(cycle_key)
+                    closing_pid = cycle[-2]
+                    _, c_sec, c_line = next_edges[closing_pid]
+                    if target_section is None or any(
+                        same_name(next_edges[n][1], target_section) for n in cycle[:-1] if n in next_edges
+                    ):
+                        items.append(
+                            Item(
+                                "lint-state",
+                                "error",
+                                f"outline.md:{c_line}",
+                                f"Paragraph `Next` cycle detected in `{c_sec}`: {' -> '.join(cycle)}",
+                            )
+                        )
+                break
+            if cur in visited_global:
+                break
+            pos[cur] = len(path)
+            path.append(cur)
+            cur = next_edges[cur][0]
+        visited_global.update(path)
+    return items
 
 EVIDENCE_ID_RE = re.compile(r"\bE\d+\b")
 
 
-def pack_context(directory: Path, section: str) -> tuple[str | None, str | None]:
+PROTECTED_STATE_FILES = {
+    "project.md",
+    "evidence.md",
+    "claims.md",
+    "design.md",
+    "interrogation.md",
+    "story-lock.md",
+    "outline.md",
+    "decisions.tsv",
+}
+
+
+def validate_pack_out_path(out_path: Path, state_dir: Path) -> str | None:
+    """Reject symlinks, directories, and protected .paper-stack/ state files as pack-context --out targets."""
+    if out_path.is_symlink():
+        return f"Refusing to write to symlink: {out_path}"
+    if out_path.exists() and out_path.is_dir():
+        return f"Refusing to overwrite directory: {out_path}"
+    try:
+        out_resolved = out_path.resolve()
+        state_resolved = state_dir.resolve()
+    except OSError as exc:
+        return f"Invalid output path {out_path}: {exc}"
+    if out_resolved.parent == state_resolved and out_resolved.name.lower() in PROTECTED_STATE_FILES:
+        return f"Refusing to overwrite protected state file: {out_path}"
+    return None
+
+
+def pack_context(directory: Path, section: str, allow_unconfirmed: bool = False) -> tuple[str | None, str | None]:
     """Build an isolated context packet for a single section from .paper-stack/."""
     outline_path = directory / "outline.md"
     if not outline_path.is_file():
         return None, f"{outline_path} does not exist: run outline first"
 
+    if not allow_unconfirmed:
+        gate_ok, gate_reasons = run_gate(directory, lock_only=False, section=section)
+        if not gate_ok:
+            details = "\n".join(f"- {r}" for r in gate_reasons)
+            return None, (
+                f"Gate failed for `{section}` — refusing to build context packet "
+                f"(pass --allow-unconfirmed to override):\n{details}"
+            )
+
     _, obody = split_header(read_text(outline_path))
-    secs = md_sections(obody)
+    sec_entries = md_sections_with_lines(obody)
+    secs = {h.lower(): b.strip() for h, b, _ in sec_entries}
 
     matched_heading: str | None = None
     matched_body: str = ""
-    for heading, body_part in secs.items():
-        if heading.startswith("paragraphs:"):
+    available: list[str] = []
+    for heading, body_part, _ in sec_entries:
+        if heading.lower().startswith("paragraphs:"):
             sec_label = heading.split(":", 1)[1].strip()
-            if same_name(sec_label, section):
+            available.append(sec_label)
+            if matched_heading is None and same_name(sec_label, section):
                 matched_heading = sec_label
-                matched_body = body_part
-                break
+                matched_body = body_part.strip()
     if matched_heading is None:
-        available = [h.split(":", 1)[1].strip() for h in secs if h.startswith("paragraphs:")]
         return None, f"outline.md has no `## Paragraphs: {section}` table (available: {', '.join(available) or 'none'})"
 
     contract = section_contract_for(matched_heading)
@@ -2503,16 +2609,27 @@ def check_flow(docs: list[Doc]) -> list[Item]:
                 if prev_last_sent is not None:
                     overlap = content_stems(prev_last_sent) & content_stems(first_sent)
                     has_backref = bool(BACKREF_RE.search(first_sent))
-                    if not overlap and not has_backref and EMPTY_OPENER_RE.search(first_sent):
-                        items.append(
-                            Item(
-                                "flow",
-                                "warning",
-                                f"{doc.name}:{ln}",
-                                "[FLOW-BOUNDARY] Paragraph opens with a generic connective and shares no concept/back-reference with the previous paragraph's ending (Given-New break candidate)",
-                                excerpt(doc.raw, sents[0][0], min(sents[0][1], sents[0][0] + 80)),
+                    if not overlap and not has_backref:
+                        if EMPTY_OPENER_RE.search(first_sent):
+                            items.append(
+                                Item(
+                                    "flow",
+                                    "warning",
+                                    f"{doc.name}:{ln}",
+                                    "[FLOW-BOUNDARY] Paragraph opens with a generic connective and shares no concept/back-reference with the previous paragraph's ending (Given-New break candidate)",
+                                    excerpt(doc.raw, sents[0][0], min(sents[0][1], sents[0][0] + 80)),
+                                )
                             )
-                        )
+                        else:
+                            items.append(
+                                Item(
+                                    "flow",
+                                    "info",
+                                    f"{doc.name}:{ln}",
+                                    "[FLOW-JUMP] Paragraph opening shares no content stem or back-reference with the previous paragraph's ending (possible abrupt topic jump)",
+                                    excerpt(doc.raw, sents[0][0], min(sents[0][1], sents[0][0] + 80)),
+                                )
+                            )
                 prev_last_sent = last_sent
             else:
                 prev_last_sent = None
@@ -2585,7 +2702,7 @@ def project_status(directory: Path) -> dict[str, object]:
     elif lint_errors:
         next_mode, reason = "verify", f"{len(lint_errors)} structural state error(s) in .paper-stack/"
     else:
-        next_mode, reason = "write (or unslop / verify / review / figure)", "lock approved and outline confirmed"
+        next_mode, reason = "write (or reverse-outline / unslop / verify / review / figure)", "lock approved and outline confirmed"
 
     return {
         "initialized": True,
@@ -2614,6 +2731,7 @@ def project_status(directory: Path) -> dict[str, object]:
             "warnings": len(lint_warnings),
             "items": [asdict(i) for i in lint_items[:10]],
         },
+        "latest_audit": latest_report("audits"),
         "latest_verify": latest_report("verify"),
         "latest_review": latest_report("reviews"),
         "decisions_logged": decision_count,
@@ -2638,7 +2756,7 @@ def render_status(st: dict[str, object]) -> str:
         f"- Outline: lock v{outline['lock_version']} ({outline['status']}) — {'PASS' if outline['pass'] else 'FAIL'}",
         f"- Claims: {', '.join(f'{k}={v}' for k, v in claims.items()) if claims else 'none'}",
         f"- State lint: {ls['errors']} error(s), {ls['warnings']} warning(s)",
-        f"- Reports: verify={st['latest_verify'] or 'none'}, review={st['latest_review'] or 'none'}, decisions.tsv={st['decisions_logged']} row(s)",
+        f"- Reports: audit={st['latest_audit'] or 'none'}, verify={st['latest_verify'] or 'none'}, review={st['latest_review'] or 'none'}, decisions.tsv={st['decisions_logged']} row(s)",
         f"- Next mode: `{st['next_mode']}` — {st['reason']}",
     ]
     blockers = list(lock["reasons"]) + [r for r in outline["reasons"] if r not in lock["reasons"]]
@@ -2915,6 +3033,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pack.add_argument("--section", required=True, help="section name matching `## Paragraphs: <Section>` in outline.md")
     p_pack.add_argument("--dir", default=".paper-stack", help="the work folder (default: .paper-stack)")
     p_pack.add_argument("--out", help="optional output path (prints to stdout when omitted)")
+    p_pack.add_argument("--allow-unconfirmed", action="store_true", help="allow building a context packet even when the story-lock/outline gate fails")
     p_leak = sub.add_parser("leakage", help="check for L4 Method leakage, Related Work listing, and academic formality violations")
     manuscript(p_leak)
     p_leak.add_argument("--section", required=True, help="section name (e.g. Abstract, Introduction, Related Work, Method, Conclusion)")
@@ -3031,7 +3150,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "pack-context":
-        packet, err = pack_context(Path(args.dir), args.section)
+        state_dir = Path(args.dir)
+        if args.out:
+            out_err = validate_pack_out_path(Path(args.out), state_dir)
+            if out_err is not None:
+                print(out_err, file=sys.stderr)
+                return 2
+        packet, err = pack_context(state_dir, args.section, allow_unconfirmed=args.allow_unconfirmed)
         if err is not None or packet is None:
             print(err or "Failed to build context packet.", file=sys.stderr)
             return 1

@@ -1454,6 +1454,18 @@ class LogicSkeletonIsolationAndAudit(Base):
         self.assertIn("GATE: PASS", gate_ok.stdout)
 
     def test_pack_context_isolates_cited_claims_and_hides_raw_sources(self) -> None:
+        self.write("results/main.csv", "seed,auc\n1,84.2\n")
+        self.write("results/ablation_internal.csv", "seed,auc\n1,79.1\n")
+        self.write(
+            ".paper-stack/interrogation.md",
+            """
+            # Interrogation
+            ## 2026-12-10
+            ### Scope
+            - Sections: all
+            - Claims: all
+            """,
+        )
         self.write(
             ".paper-stack/evidence.md",
             """
@@ -1480,6 +1492,10 @@ class LogicSkeletonIsolationAndAudit(Base):
             version: 1
             approved: 2026-12-10, v1, "Approve v1"
             hash: abc
+
+            ## Scope
+            - Sections: all
+            - Claims: all
 
             ## Central claim
             Relaxing assumption W improves AUC on test split.
@@ -1516,10 +1532,18 @@ class LogicSkeletonIsolationAndAudit(Base):
             | P-intro-1 | Gap | Existing models fail under Z. | Insight: relax W. | - | Gap | C1 | Assumption W | - |
             """,
         )
+        lh = run(AUDIT, "hash", ".paper-stack/story-lock.md", cwd=self.dir).stdout.strip()
+        lt = (self.dir / ".paper-stack/story-lock.md").read_text(encoding="utf-8").replace("hash: abc", f"hash: {lh}")
+        (self.dir / ".paper-stack/story-lock.md").write_text(lt, encoding="utf-8")
+        oh = run(AUDIT, "hash", ".paper-stack/outline.md", cwd=self.dir).stdout.strip()
+        ot = (self.dir / ".paper-stack/outline.md").read_text(encoding="utf-8").replace("hash: def", f"hash: {oh}")
+        (self.dir / ".paper-stack/outline.md").write_text(ot, encoding="utf-8")
+
         out_file = self.dir / ".paper-stack/briefs/introduction.md"
         res = run(AUDIT, "pack-context", "--section", "Introduction", "--out", str(out_file), cwd=self.dir)
         self.assertEqual(res.returncode, 0, res.stderr)
         packet = out_file.read_text(encoding="utf-8")
+        self.assertIn("# Isolated Context Packet: Introduction", packet)
         self.assertIn("Max zoom:** `L3`", packet)
         self.assertIn("C1", packet)
         self.assertIn("84.2", packet)
@@ -1587,6 +1611,157 @@ class LogicSkeletonIsolationAndAudit(Base):
         msgs_flow = "\n".join(i["message"] for i in json.loads(res_flow.stdout)["checks"]["flow"])
         self.assertIn("[FLOW-BOUNDARY]", msgs_flow)
         self.assertIn("[FLOW-DASH]", msgs_flow)
+
+    def test_outline_skeleton_exact_line_numbers_casing_duplicates_and_cycles(self) -> None:
+        self.write(
+            ".paper-stack/outline.md",
+            """
+            # Outline
+            lock_version: 1
+            status: confirmed
+            confirmed: 2026-12-10, v1, "ok"
+            hash: dummy
+
+            ## Sections
+            | Section | Max zoom | Negative constraints |
+            |---|---|---|
+            | Introduction | L4 | No math |
+
+            ## Paragraphs: Introduction
+            | ID | Role | Topic sentence | Bridge | Given | New | Claims and evidence | Ends with | Next |
+            |---|---|---|---|---|---|---|---|---|
+            | P-intro-1 | Gap | First claim. | Bridge to P2. | - | Gap | - | Gap | P-intro-2 |
+            | P-intro-2 | Fix | Second claim. | Bridge back to P1. | Gap | Fix | - | Fix | P-intro-1 |
+            | P-intro-1 | Dup | - | Bridge to self. | Fix | Dup | - | Dup | P-intro-1 |
+            """,
+        )
+        lines = (self.dir / ".paper-stack/outline.md").read_text(encoding="utf-8").splitlines()
+        l4_line = next(i + 1 for i, ln in enumerate(lines) if "| Introduction | L4 |" in ln)
+        dup_line = next(i + 1 for i, ln in enumerate(lines) if "| P-intro-1 | Dup |" in ln)
+        p2_line = next(i + 1 for i, ln in enumerate(lines) if "| P-intro-2 | Fix |" in ln)
+
+        res = run(AUDIT, "lint-state", "--json", cwd=self.dir)
+        items = json.loads(res.stdout)["sections"]["lint-state"]
+        by_msg = {i["message"]: i for i in items}
+
+        l4_item = next(i for i in items if "sets `Max zoom` to L4" in i["message"])
+        self.assertEqual(l4_item["location"], f"outline.md:{l4_line}")
+
+        dup_item = next(i for i in items if "Duplicate paragraph ID `P-intro-1`" in i["message"])
+        self.assertEqual(dup_item["location"], f"outline.md:{dup_line}")
+        self.assertIn("`Introduction`", dup_item["message"])
+
+        empty_topic = next(i for i in items if "empty `Topic sentence`" in i["message"])
+        self.assertEqual(empty_topic["location"], f"outline.md:{dup_line}")
+        self.assertIn("`Introduction`", empty_topic["message"])
+
+        cycle_item = next(i for i in items if "Paragraph `Next` cycle detected" in i["message"])
+        self.assertEqual(cycle_item["location"], f"outline.md:{p2_line}")
+        self.assertIn("P-intro-1 -> P-intro-2 -> P-intro-1", cycle_item["message"])
+        self.assertTrue(by_msg)
+
+    def test_pack_context_enforces_gate_and_protects_out_path(self) -> None:
+        self.write(
+            ".paper-stack/outline.md",
+            """
+            # Outline
+            lock_version: 1
+            status: draft
+            hash: -
+
+            ## Sections
+            | Section | Max zoom | Negative constraints |
+            |---|---|---|
+            | Introduction | L3 | No equations |
+
+            ## Paragraphs: Introduction
+            | ID | Role | Topic sentence | Bridge | Given | New | Claims and evidence | Ends with | Next |
+            |---|---|---|---|---|---|---|---|---|
+            | P-intro-1 | Gap | Existing models fail under Z. | - | - | Gap | - | Gap | - |
+            """,
+        )
+        # Blocked by default when gate fails
+        blocked = run(AUDIT, "pack-context", "--section", "Introduction", cwd=self.dir)
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("Gate failed", blocked.stderr)
+
+        # Allowed with explicit --allow-unconfirmed
+        allowed = run(AUDIT, "pack-context", "--section", "Introduction", "--allow-unconfirmed", cwd=self.dir)
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertIn("# Isolated Context Packet: Introduction", allowed.stdout)
+
+        # Protected state file overwrite blocked
+        protected = run(
+            AUDIT,
+            "pack-context",
+            "--section",
+            "Introduction",
+            "--allow-unconfirmed",
+            "--out",
+            ".paper-stack/outline.md",
+            cwd=self.dir,
+        )
+        self.assertEqual(protected.returncode, 2)
+        self.assertIn("protected state file", protected.stderr)
+
+        # Symlink target blocked
+        target = self.dir / "real.txt"
+        target.write_text("keep", encoding="utf-8")
+        link = self.dir / "brief_link.md"
+        link.symlink_to(target)
+        sym = run(
+            AUDIT,
+            "pack-context",
+            "--section",
+            "Introduction",
+            "--allow-unconfirmed",
+            "--out",
+            str(link),
+            cwd=self.dir,
+        )
+        self.assertEqual(sym.returncode, 2)
+        self.assertIn("symlink", sym.stderr)
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+
+    def test_status_tracks_latest_audit_report(self) -> None:
+        self.write(".paper-stack/project.md", "- Type: paper\n- Venue and format: CVPR\n")
+        self.write(".paper-stack/audits/2026-12-09-introduction.md", "# Reverse-outline audit\n")
+        self.write(".paper-stack/audits/2026-12-10-introduction.md", "# Reverse-outline audit 2\n")
+
+        res_json = run(AUDIT, "status", "--json", cwd=self.dir)
+        self.assertEqual(res_json.returncode, 0, res_json.stderr)
+        payload = json.loads(res_json.stdout)
+        self.assertEqual(payload["latest_audit"], "2026-12-10-introduction.md")
+
+        res_md = run(AUDIT, "status", cwd=self.dir)
+        self.assertEqual(res_md.returncode, 0, res_md.stderr)
+        self.assertIn("audit=2026-12-10-introduction.md", res_md.stdout)
+
+    def test_flow_detects_connective_free_jump_and_ignores_section_openings(self) -> None:
+        self.write(
+            "jump.tex",
+            r"""
+            \section{Introduction}
+            Video surveillance generates massive unlabeled streams every day across urban intersections.
+            Annotating every single frame manually requires prohibitive labor budgets and specialized experts.
+
+            Spectral graph Laplacians govern harmonic diffusion on compact Riemannian manifolds across geometry.
+            Eigenvalue spectra provide compact descriptors for mesh registration across non-rigid shapes.
+
+            \section{Method}
+            Quantum annealing minimizes quadratic unconstrained binary objectives using adiabatic state evolution.
+            Hardware qubits couple through programmable superconducting flux couplers on a sparse lattice.
+            """,
+        )
+        res = run(AUDIT, "flow", "jump.tex", "--json", cwd=self.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        items = json.loads(res.stdout)["checks"]["flow"]
+        jumps = [i for i in items if "[FLOW-JUMP]" in i["message"]]
+        # Only the abrupt jump inside Introduction should trigger; the Method section opener must not.
+        self.assertEqual(len(jumps), 1, items)
+        self.assertEqual(jumps[0]["level"], "info")
+        self.assertIn("Spectral graph Laplacians", jumps[0]["context"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
