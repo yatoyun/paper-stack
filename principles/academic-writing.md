@@ -7,8 +7,9 @@ How to build paragraphs and sentences in English that a reviewer reads once and 
 One paragraph makes one point, and its first sentence tells the reader what the paragraph is for. Readers expect the topic or the context first and the conclusion to remember last (Mensh & Kording 2017, rule 3). What fills those positions depends on the paragraph's role. Papers at top venues do it like this:
 
 - **Result.** Open with what is compared, under which setting or split, and where it is shown. Give the numbers for each side, with their spread. Close with the difference and what it means, or how far it holds, and mark an explanation as one ("This suggests ..."). Report one comparison per paragraph: split a paragraph that reports the main table, an ablation and a second dataset at once. ResNet (He et al., CVPR 2016, Sec. 4.1) opens its plain-network and residual-network paragraphs by naming the depths it compares. Mask R-CNN (He et al., ICCV 2017, Sec. 4.2) gives each ablation a run-in heading that names the comparison, and opens with the sub-table it reads or with the design it tests. The Transformer paper (Vaswani et al., NeurIPS 2017, Sec. 6.2) opens with what it varied and says that the scores come from the development set.
-- **Method.** Open with the component's name, or with the object it works on. Walk through the procedure in the order it runs, and define each symbol where it first appears. Close with what the step assumes, or with the reason for a design choice, marked as a hypothesis when no experiment tests it. ResNet (Sec. 3.1) opens with the mapping that a few stacked layers should fit, then states the residual reformulation as a hypothesis. The Transformer paper (Sec. 3.2.1) names its attention function, gives the computation, compares it with the common alternative, and gives the reason for scaling as a suspicion.
-- **Introduction.** Open with context the reader shares, move from what is known to what is not, and close with the gap or with how this paper fills it (`principles/storytelling.md`). In a CV or ML paper the gap is usually an observation, and the following paragraphs give the design rationale and the question, then the solution, one thread at a time ("Threads" in `principles/storytelling.md`).
+- **Method.** Open with the component's name, or with the object it works on. Walk through the procedure in the order it runs, and define each symbol where it first appears. Close with what the step assumes, or with the reason for a design choice, marked as a hypothesis when no experiment tests it. For core mechanisms, pair **text** (plain intuition), **equation** (exact formalism), and **figure** (visual structure) in repeating blocks so readers grasp the concept from three complementary angles (Black 2024). ResNet (Sec. 3.1) opens with the mapping that a few stacked layers should fit, then states the residual reformulation as a hypothesis. The Transformer paper (Sec. 3.2.1) names its attention function, gives the computation, compares it with the common alternative, and gives the reason for scaling as a suspicion.
+- **Introduction.** Open with context the reader shares, move from what is known to what is not (`L1 → L2 → L3`), and close with the gap or with how this paper fills it (`principles/storytelling.md`). Never drop to `L4` implementation details (`references/section-contracts.md`). In a CV or ML paper the gap is usually an observation, and the following paragraphs give the design rationale and the question, then the solution, one thread at a time ("Threads" in `principles/storytelling.md`).
+- **Related Work.** Open each subsection or paragraph with a comparison axis or shared paradigm, synthesize prior methods along that axis, and close with 1–2 sentences stating the structural boundary between that paradigm and our approach. Never list papers sequentially (`A did X. B did Y.`).
 - **Discussion or limitation.** Open with the finding or the weakness, weigh it against the evidence and the literature, and close with what it means for the claim. Dropout (Srivastava et al., JMLR 2014, Sec. 11) states its cost, the size of the cost and a major cause in three sentences.
 
 Checks:
@@ -42,6 +43,23 @@ After: each sentence carries the previous one forward.
 > Multiple instance learning provides weak supervisory signals for WSVAD. These signals may contain errors that propagate through pseudo-labeling. Such errors motivate the use of complementary semantic information from vision–language models. To integrate this information, we develop a generation-wise knowledge transfer framework.
 
 In the second version, "signals", "errors" and "this information" open each sentence with something the reader already holds. The new material sits at the end. A real paper also needs evidence or a citation for each technical claim in such a chain.
+
+### Across paragraph boundaries
+
+The same Given-New chain governs **paragraph transitions** (enforced structurally by `outline.md`'s `Ends with` and `Bridge` columns and checked mechanically by `paper_audit.py flow`):
+
+- The **first sentence** of paragraph $k$ MUST pick up the concept, problem, or conclusion from the closing sentence (`Ends with`) of paragraph $k-1$ before introducing paragraph $k$'s new claim.
+- Carry over the exact concept or noun phrase organically rather than bolting on empty transition adverbs (`Moreover,`, `Furthermore,`, `Additionally,`, `However,`) to disguise an abrupt topic switch.
+
+Before (abrupt boundary masked by a filler connective):
+> ... [end of P1] Existing detectors fail when background regions outnumber foreground objects by 1000:1.
+>
+> [start of P2] Moreover, focal weighting modifies the standard cross-entropy loss with a modulating factor.
+
+After (organic concept carry-over fulfilling the Bridge):
+> ... [end of P1] Existing detectors fail when background regions outnumber foreground objects by 1000:1.
+>
+> [start of P2] This extreme foreground-background imbalance causes easy negative examples to dominate the gradient of standard cross-entropy loss.
 
 Given-new fixes the order of the information, not the strength of the claims. Once the order works, check the verbs and the comparisons (next sections).
 
@@ -104,13 +122,15 @@ When a design intent is written as the explanation, the paper can be wrong about
 - Use the plain word ("use", not "utilize"). Name the mechanism or the number instead of an evaluative adjective.
 - Make every "this" name its noun: "this gap", "this filtering step". Never use "this" or "which" to point at a whole clause.
 - Break long noun stacks with prepositions: "a module that refines pseudo-labels for video anomaly detection".
+- Avoid overusing em-dashes (`—` / `---`); prefer a colon, parentheses, comma, or a second sentence (`paper_audit.py flow` flags heavy dash usage).
 
 ## Conventions in computer vision and machine learning papers
 
-- "We" for the authors' actions. Present tense for what the paper shows and for general facts ("Table 2 shows"). Past tense for specific experiments ("We trained for 30 epochs").
+- "We" for the authors' actions, and let the method—not the authors—perform algorithmic steps ("The encoder projects...", not "We project...") (Black 2024). Present tense for what the paper shows and for general facts ("Table 2 shows"). Past tense for specific experiments ("We trained for 30 epochs"). Do not switch tense within a paragraph without one of these reasons.
+- Never use contractions (`don't`, `can't`, `isn't`, `won't`) or exclamation marks (`!`) in manuscript prose (Black 2024; checked statically by `paper_audit.py leakage`).
 - Define an acronym at first use, in the abstract and again in the body. Do not define one that appears only once.
 - State what "±" means: standard deviation or standard error, and over how many seeds or runs. Use the same number of decimals within a table.
 - Do not start a sentence with a symbol or a numeral.
-- LaTeX: put a non-breaking space before references and citations (`Table~\ref{tab:main}`, `method~\cite{key}`). Use one reference style throughout ("Table 2", "Fig. 3", "Sec. 4").
-- Do not use a citation as a noun ("[12] showed"). Write "He et al.~\cite{he2016} showed", or rephrase.
-- A closing roadmap paragraph ("The rest of this paper is organized as follows") is optional in a conference paper and is often cut to save space. A thesis chapter benefits from a short overview.
+- Do not use a citation as a noun ("[12] showed"), and never start a sentence with `\cite{...}` (Black 2024). Write "He et al.~\cite{he2016} showed", or rephrase.
+- LaTeX: put a non-breaking space before references and citations (`Table~\ref{tab:main}`, `method~\cite{key}`). Use one reference style throughout ("Table 2", "Fig. 3", "Sec. 4"). Do not italicize `et al.` or `e.g.`.
+- A closing roadmap paragraph ("The rest of this paper is organized as follows") wastes space in a short conference paper and should be cut (Peyton Jones; Black 2024). A thesis chapter benefits from a short overview.

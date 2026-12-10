@@ -1307,5 +1307,286 @@ class SkillIntegrity(unittest.TestCase):
                 self.assertIn(rel, skill_md, f"SKILL.md does not route to {rel}")
 
 
+
+
+class LogicSkeletonIsolationAndAudit(Base):
+    def test_lint_state_and_gate_enforce_logic_skeleton_and_zoom(self) -> None:
+        self.write(
+            ".paper-stack/evidence.md",
+            """
+            | ID | What it shows | Key numbers | Source | Conditions | Caveats |
+            |---|---|---|---|---|---|
+            | E1 | Gain on AUC | 84.2 ± 0.3 (n=5) | results/main.csv | test | none |
+            """,
+        )
+        self.write("results/main.csv", "seed,auc\n1,84.2\n")
+        self.write(
+            ".paper-stack/claims.md",
+            """
+            | ID | Claim (as the authors want it) | Kind | Evidence | Status | Issue | Scope | Allowed wording | Action |
+            |---|---|---|---|---|---|---|---|---|
+            | C1 | Improves AUC | result | E1 | supported | - | test | as claimed | - |
+            """,
+        )
+        self.write(
+            ".paper-stack/interrogation.md",
+            """
+            ## 2026-12-10
+
+            ### Scope
+            Sections: all
+            Claims: all
+            """,
+        )
+        self.write(
+            ".paper-stack/story-lock.md",
+            """
+            # Story lock
+            status: proposed
+            version: 1
+            approved: -
+            hash: -
+
+            ## Central claim
+            Core claim.
+
+            ## Scope
+            Sections: all
+            Claims: all
+
+            ## Spine
+            | Step | Content | Claims |
+            |---|---|---|
+            | Evidence | Main result | C1 |
+
+            ## Contributions
+            1. Main contribution (C1)
+            """,
+        )
+        lock_h = run(AUDIT, "hash", ".paper-stack/story-lock.md", cwd=self.dir).stdout.strip()
+        lock_text = (self.dir / ".paper-stack/story-lock.md").read_text(encoding="utf-8")
+        lock_text = lock_text.replace("status: proposed", "status: approved").replace(
+            "approved: -", 'approved: 2026-12-10, v1, "Approve v1"'
+        ).replace("hash: -", f"hash: {lock_h}")
+        (self.dir / ".paper-stack/story-lock.md").write_text(lock_text, encoding="utf-8")
+
+        # Broken Logic Skeleton: L4 on Introduction, empty Topic sentence, empty non-final Bridge, dangling Next
+        self.write(
+            ".paper-stack/outline.md",
+            """
+            # Outline
+            lock_version: 1
+            status: draft
+            confirmed: -
+            hash: -
+
+            ## Sections
+            | Section | Context | Content | Conclusion | Claims | Figures and tables | Budget | Max zoom | Negative constraints |
+            |---|---|---|---|---|---|---|---|---|
+            | Introduction | Field | Gap | Scope | C1 | Fig. 1 | 1p | L4 | No equations |
+
+            ## Paragraphs: Introduction
+            | ID | Role | Topic sentence | Bridge | Given | New | Claims and evidence | Ends with | Next |
+            |---|---|---|---|---|---|---|---|---|
+            | P-intro-1 | Background | - | - | - | New | C1 | End1 | P-intro-99 |
+            | P-intro-2 | Gap | Second claim | - | End1 | New2 | C1 | End2 | - |
+            """,
+        )
+        self.write(
+            ".paper-stack/audits/2026-12-10.md",
+            """
+            ### F1 [L3 · major] Missing evidence in audit
+            - Location: intro.tex:10
+            - Evidence: -
+            """,
+        )
+        lint = run(AUDIT, "lint-state", "--strict", "--json", cwd=self.dir)
+        self.assertEqual(lint.returncode, 1)
+        msgs = "\n".join(i["message"] for i in json.loads(lint.stdout)["sections"]["lint-state"])
+        self.assertIn("sets `Max zoom` to L4", msgs)
+        self.assertIn("empty `Topic sentence`", msgs)
+        self.assertIn("empty `Bridge`", msgs)
+        self.assertIn("points `Next` to `P-intro-99`", msgs)
+        self.assertIn("F1 has no checkable `- Evidence:` line", msgs)
+
+        # Even if confirmed with valid hash, gate must fail on Logic Skeleton errors
+        oh = run(AUDIT, "hash", ".paper-stack/outline.md", cwd=self.dir).stdout.strip()
+        ot = (self.dir / ".paper-stack/outline.md").read_text(encoding="utf-8")
+        ot = ot.replace("status: draft", "status: confirmed").replace(
+            "confirmed: -", 'confirmed: 2026-12-10, v1, "Outline for v1 confirmed"'
+        ).replace("hash: -", f"hash: {oh}")
+        (self.dir / ".paper-stack/outline.md").write_text(ot, encoding="utf-8")
+        gate_fail = run(AUDIT, "gate", "--section", "Introduction", cwd=self.dir)
+        self.assertEqual(gate_fail.returncode, 1)
+        self.assertIn("GATE: FAIL", gate_fail.stdout)
+        self.assertIn("Max zoom", gate_fail.stdout)
+
+        # Fix skeleton -> gate passes
+        self.write(
+            ".paper-stack/outline.md",
+            """
+            # Outline
+            lock_version: 1
+            status: draft
+            confirmed: -
+            hash: -
+
+            ## Sections
+            | Section | Context | Content | Conclusion | Claims | Figures and tables | Budget | Max zoom | Negative constraints |
+            |---|---|---|---|---|---|---|---|---|
+            | Introduction | Field | Gap | Scope | C1 | Fig. 1 | 1p | L3 | No equations |
+
+            ## Paragraphs: Introduction
+            | ID | Role | Topic sentence | Bridge | Given | New | Claims and evidence | Ends with | Next |
+            |---|---|---|---|---|---|---|---|---|
+            | P-intro-1 | Background | Task X matters. | Contrast: existing methods fail under Z. | - | New | C1 | Failure under Z | P-intro-2 |
+            | P-intro-2 | Gap | Existing methods assume W. | - | Failure under Z | Assumption W | C1 | Relaxing W | - |
+            """,
+        )
+        oh2 = run(AUDIT, "hash", ".paper-stack/outline.md", cwd=self.dir).stdout.strip()
+        ot2 = (self.dir / ".paper-stack/outline.md").read_text(encoding="utf-8")
+        ot2 = ot2.replace("status: draft", "status: confirmed").replace(
+            "confirmed: -", 'confirmed: 2026-12-10, v1, "Outline for v1 confirmed"'
+        ).replace("hash: -", f"hash: {oh2}")
+        (self.dir / ".paper-stack/outline.md").write_text(ot2, encoding="utf-8")
+        gate_ok = run(AUDIT, "gate", "--section", "Introduction", cwd=self.dir)
+        self.assertEqual(gate_ok.returncode, 0, gate_ok.stdout)
+        self.assertIn("GATE: PASS", gate_ok.stdout)
+
+    def test_pack_context_isolates_cited_claims_and_hides_raw_sources(self) -> None:
+        self.write(
+            ".paper-stack/evidence.md",
+            """
+            | ID | What it shows | Key numbers | Source | Conditions | Caveats |
+            |---|---|---|---|---|---|
+            | E1 | Main gain | 84.2 ± 0.3 (n=5) | results/main.csv | test | none |
+            | E2 | Secret method ablation | 79.1 ± 0.2 (n=5) | results/ablation_internal.csv | dev | none |
+            """,
+        )
+        self.write(
+            ".paper-stack/claims.md",
+            """
+            | ID | Claim (as the authors want it) | Kind | Evidence | Status | Issue | Scope | Allowed wording | Action |
+            |---|---|---|---|---|---|---|---|---|
+            | C1 | Improves AUC on test split. | result | E1 | supported | - | test | as claimed | - |
+            | C2 | Internal layer ablation detail. | method | E2 | supported | - | dev | as claimed | - |
+            """,
+        )
+        self.write(
+            ".paper-stack/story-lock.md",
+            """
+            # Story lock
+            status: approved
+            version: 1
+            approved: 2026-12-10, v1, "Approve v1"
+            hash: abc
+
+            ## Central claim
+            Relaxing assumption W improves AUC on test split.
+
+            ## Reader
+            CVPR reviewers.
+
+            ## Contributions
+            1. Conceptual framework relaxing W (C1).
+
+            ## Terms
+            | Use | Avoid |
+            |---|---|
+            | temporal alignment | frame syncing |
+            """,
+        )
+        self.write(
+            ".paper-stack/outline.md",
+            """
+            # Outline
+            lock_version: 1
+            status: confirmed
+            confirmed: 2026-12-10, v1, "Outline for v1 confirmed"
+            hash: def
+
+            ## Sections
+            | Section | Context | Content | Conclusion | Claims | Figures and tables | Budget | Max zoom | Negative constraints |
+            |---|---|---|---|---|---|---|---|---|
+            | Introduction | Field | Gap | Scope | C1 | Fig. 1 | 1p | L3 | No equations or loss details |
+
+            ## Paragraphs: Introduction
+            | ID | Role | Topic sentence | Bridge | Given | New | Claims and evidence | Ends with | Next |
+            |---|---|---|---|---|---|---|---|---|
+            | P-intro-1 | Gap | Existing models fail under Z. | Insight: relax W. | - | Gap | C1 | Assumption W | - |
+            """,
+        )
+        out_file = self.dir / ".paper-stack/briefs/introduction.md"
+        res = run(AUDIT, "pack-context", "--section", "Introduction", "--out", str(out_file), cwd=self.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        packet = out_file.read_text(encoding="utf-8")
+        self.assertIn("Max zoom:** `L3`", packet)
+        self.assertIn("C1", packet)
+        self.assertIn("84.2", packet)
+        self.assertIn("[isolated — use Key numbers only]", packet)
+        self.assertNotIn("C2", packet)
+        self.assertNotIn("E2", packet)
+        self.assertNotIn("results/main.csv", packet)
+        self.assertNotIn("ablation_internal.csv", packet)
+
+    def test_leakage_and_flow_static_detectors(self) -> None:
+        self.write(
+            "intro.tex",
+            r"""
+            We don't use frame labels in this task!
+            \cite{he2016} showed that deep networks degrade.
+            We optimize $\mathcal{L}_{total}$ with AdamW and learning rate 1e-4 for 50 epochs.
+            \begin{equation}
+            y = W x + b
+            \end{equation}
+            """,
+        )
+        res = run(AUDIT, "leakage", "intro.tex", "--section", "Introduction", "--strict", "--json", cwd=self.dir)
+        self.assertEqual(res.returncode, 1, res.stdout)
+        items = json.loads(res.stdout)["checks"]["leakage"]
+        msgs = "\n".join(i["message"] for i in items)
+        self.assertIn("[L4-MATH]", msgs)
+        self.assertIn("[L4-LOSS]", msgs)
+        self.assertIn("[L4-IMPL]", msgs)
+        self.assertIn("[FORMAL-CONTRACTION]", msgs)
+        self.assertIn("[FORMAL-EXCLAMATION]", msgs)
+        self.assertIn("[FORMAL-CITE-SUBJECT]", msgs)
+
+        # Method section allows equations and hyperparameters (only formality warnings remain)
+        res_m = run(AUDIT, "leakage", "intro.tex", "--section", "Method", "--strict", "--json", cwd=self.dir)
+        self.assertEqual(res_m.returncode, 0, res_m.stdout)
+        msgs_m = "\n".join(i["message"] for i in json.loads(res_m.stdout)["checks"]["leakage"])
+        self.assertNotIn("[L4-MATH]", msgs_m)
+        self.assertNotIn("[L4-IMPL]", msgs_m)
+
+        # Related Work listing detection
+        self.write(
+            "rw.tex",
+            r"""
+            Smith et al. \cite{a} propose a CNN for detection.
+            Jones et al. \cite{b} introduce a transformer backbone.
+            Lee et al. \cite{c} present a multi-scale pyramid.
+            """,
+        )
+        res_rw = run(AUDIT, "leakage", "rw.tex", "--section", "Related Work", "--json", cwd=self.dir)
+        msgs_rw = "\n".join(i["message"] for i in json.loads(res_rw.stdout)["checks"]["leakage"])
+        self.assertIn("[RW-LISTING]", msgs_rw)
+
+        # Flow boundary & dash check
+        self.write(
+            "flow.tex",
+            r"""
+            Video surveillance generates massive unlabeled streams every day across urban intersections.
+            Annotating every single frame manually requires prohibitive labor budgets and specialized experts.
+
+            Moreover, spectral graph Laplacians govern harmonic diffusion on Riemannian manifolds --- an idea --- widely --- studied in geometry.
+            Eigenvalue spectra provide compact descriptors for mesh registration across non-rigid shapes.
+            """,
+        )
+        res_flow = run(AUDIT, "flow", "flow.tex", "--json", cwd=self.dir)
+        msgs_flow = "\n".join(i["message"] for i in json.loads(res_flow.stdout)["checks"]["flow"])
+        self.assertIn("[FLOW-BOUNDARY]", msgs_flow)
+        self.assertIn("[FLOW-DASH]", msgs_flow)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

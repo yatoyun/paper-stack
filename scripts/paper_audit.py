@@ -1728,6 +1728,8 @@ def run_gate(directory: Path, lock_only: bool, section: str | None = None) -> tu
             f"outline.md has no `## Paragraphs: {section}` table (it has: {', '.join(planned) or 'none'}): "
             "run outline for that section"
         )
+    skel_errors = [i.message for i in outline_skeleton_issues(obody, target_section=section) if i.level == "error"]
+    reasons.extend(skel_errors)
     return not reasons, reasons
 
 
@@ -1880,11 +1882,12 @@ def lint_state(directory: Path) -> list[Item]:
                         f"Contribution claim(s) not mapped to any `## Paragraphs:` table: {', '.join(missing_contrib)}",
                     )
                 )
+        items.extend(outline_skeleton_issues(obody))
 
     report_files: list[Path] = []
     if (directory / "interrogation.md").is_file():
         report_files.append(directory / "interrogation.md")
-    for sub_dir in ("verify", "reviews"):
+    for sub_dir in ("audits", "verify", "reviews"):
         d = directory / sub_dir
         if d.is_dir():
             report_files.extend(sorted(d.glob("*.md")))
@@ -1908,6 +1911,611 @@ def lint_state(directory: Path) -> list[Item]:
                         f"{fid} has no checkable `- Evidence:` line: drop it or move it to Questions for the researcher",
                     )
                 )
+    return items
+
+
+
+# --------------------------------------------------------------------------- logic skeleton, pack-context, leakage, flow
+
+VALID_ZOOM_LEVELS = {"l1", "l2", "l3", "l4"}
+NO_L4_SECTIONS = {"abstract", "introduction", "intro", "related work", "related works"}
+
+SECTION_CONTRACTS: dict[str, dict[str, object]] = {
+    "abstract": {
+        "max_zoom": "L3",
+        "isolate": True,
+        "role": "Compress problem, prior-work limitation, core idea, and headline result into one self-contained arc.",
+        "forbidden": "Architecture details, internal module names, loss decompositions, hyperparameters, step-by-step pipelines.",
+    },
+    "introduction": {
+        "max_zoom": "L3",
+        "isolate": True,
+        "role": "Sell Why (observed problem and root cause) and What (insight, conceptual design, contributions, scope) along L1 -> L2 -> L3.",
+        "forbidden": "How (implementation steps), display equations/formulas, loss breakdowns, module internals, hyperparameters, pipeline walkthroughs.",
+    },
+    "related work": {
+        "max_zoom": "L3",
+        "isolate": True,
+        "role": "Draw taxonomy axes and structural boundaries between prior paradigms and this work.",
+        "forbidden": "Explaining how our method works (limit mentions of our method to 1-2 contrastive sentences at subsection end); sequential paper listing (A did X. B did Y.) without comparison axes.",
+    },
+    "method": {
+        "max_zoom": "L4",
+        "isolate": False,
+        "role": "Sole home for formalization, procedure, and design assumptions (pair text, equation, and figure for core concepts).",
+        "forbidden": "Repeating long motivational background from Introduction; stating untested design intent as an established mechanism.",
+    },
+    "experiments": {
+        "max_zoom": "L4",
+        "isolate": False,
+        "role": "Answer each thread's question with controlled comparisons, variance, and limiting results.",
+        "forbidden": "Re-explaining Method internals (use at most a one-clause reminder pointing to the Method section).",
+    },
+    "results": {
+        "max_zoom": "L4",
+        "isolate": False,
+        "role": "Answer each thread's question with controlled comparisons, variance, and limiting results.",
+        "forbidden": "Re-explaining Method internals (use at most a one-clause reminder pointing to the Method section).",
+    },
+    "discussion": {
+        "max_zoom": "L3",
+        "isolate": False,
+        "role": "Synthesize implications, bounds of interpretation, limitations, and field relevance.",
+        "forbidden": "Verbatim Abstract repetition; new unverified claims; ending with a weak Future Work shopping list.",
+    },
+    "conclusion": {
+        "max_zoom": "L3",
+        "isolate": False,
+        "role": "Synthesize implications, bounds of interpretation, limitations, and field relevance.",
+        "forbidden": "Verbatim Abstract repetition; new unverified claims; ending with a weak Future Work shopping list.",
+    },
+}
+
+
+def normalize_section_key(name: str) -> str:
+    cleaned = re.sub(r"^\d+(?:\.\d+)*\.?\s*", "", name.strip().lower())
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if cleaned in ("intro",):
+        return "introduction"
+    if cleaned in ("related works", "prior work", "literature review"):
+        return "related work"
+    if cleaned in ("methods", "methodology", "approach", "proposed method"):
+        return "method"
+    if cleaned in ("experiment", "experimental results", "evaluation"):
+        return "experiments"
+    if cleaned in ("conclusions", "discussion and conclusion", "conclusion and discussion"):
+        return "conclusion"
+    return cleaned
+
+
+def section_contract_for(name: str) -> dict[str, object]:
+    key = normalize_section_key(name)
+    if key in SECTION_CONTRACTS:
+        return SECTION_CONTRACTS[key]
+    for k, v in SECTION_CONTRACTS.items():
+        if k in key:
+            return v
+    return {
+        "max_zoom": "L4",
+        "isolate": False,
+        "role": "Fulfill the locked outline rows for this section.",
+        "forbidden": "Inventing numbers, citations, or claims beyond claims.md.",
+    }
+
+
+def outline_skeleton_issues(obody: str, target_section: str | None = None) -> list[Item]:
+    """Static checks for Logic Skeleton fields in outline.md."""
+    items: list[Item] = []
+    secs = md_sections(obody)
+
+    sec_table = secs.get("sections", "")
+    if sec_table:
+        for row, line_no in table_rows(sec_table):
+            sec_name = row.get("section", "").strip()
+            if not sec_name:
+                continue
+            if target_section is not None and not same_name(sec_name, target_section):
+                continue
+            if "max zoom" in row:
+                mz = row.get("max zoom", "").strip()
+                if is_empty_cell(mz):
+                    items.append(
+                        Item(
+                            "lint-state",
+                            "error",
+                            f"outline.md:{line_no}",
+                            f"Section `{sec_name}` has empty `Max zoom`: set L1, L2, L3, or L4",
+                        )
+                    )
+                else:
+                    mz_norm = mz.split()[0].lower()
+                    if mz_norm not in VALID_ZOOM_LEVELS:
+                        items.append(
+                            Item(
+                                "lint-state",
+                                "error",
+                                f"outline.md:{line_no}",
+                                f"Section `{sec_name}` has invalid `Max zoom` `{mz}`: must be L1, L2, L3, or L4",
+                            )
+                        )
+                    elif normalize_section_key(sec_name) in NO_L4_SECTIONS and mz_norm == "l4":
+                        items.append(
+                            Item(
+                                "lint-state",
+                                "error",
+                                f"outline.md:{line_no}",
+                                f"Section `{sec_name}` sets `Max zoom` to L4: Abstract, Introduction, and Related Work must not exceed L3",
+                            )
+                        )
+
+    all_para_ids: set[str] = set()
+    para_sections: list[tuple[str, list[tuple[dict[str, str], int]]]] = []
+    for heading, body_part in secs.items():
+        if not heading.startswith("paragraphs:"):
+            continue
+        sec_label = heading.split(":", 1)[1].strip()
+        rows = table_rows(body_part)
+        for row, _ in rows:
+            pid = row.get("id", "").strip()
+            if pid and not is_empty_cell(pid):
+                all_para_ids.add(pid)
+        para_sections.append((sec_label, rows))
+
+    for sec_label, rows in para_sections:
+        if target_section is not None and not same_name(sec_label, target_section):
+            continue
+        if not rows:
+            continue
+        headers = set(rows[0][0].keys())
+        has_topic = "topic sentence" in headers
+        has_bridge = "bridge" in headers
+        if not has_topic or not has_bridge:
+            missing_cols = [c for c, ok in (("Topic sentence", has_topic), ("Bridge", has_bridge)) if not ok]
+            items.append(
+                Item(
+                    "lint-state",
+                    "warning",
+                    f"outline.md ({sec_label})",
+                    f"`## Paragraphs: {sec_label}` uses legacy schema (missing {', '.join(missing_cols)}): upgrade to Logic Skeleton columns",
+                )
+            )
+        for idx, (row, line_no) in enumerate(rows):
+            pid = row.get("id", "").strip() or f"row-{idx + 1}"
+            loc = f"outline.md:{line_no}"
+            if has_topic and is_empty_cell(row.get("topic sentence", "")):
+                items.append(
+                    Item(
+                        "lint-state",
+                        "error",
+                        loc,
+                        f"Paragraph `{pid}` in `{sec_label}` has empty `Topic sentence`: lock 1-sentence claim before drafting",
+                    )
+                )
+            nxt = row.get("next", "").strip()
+            has_next = not is_empty_cell(nxt) and nxt.lower() not in ("end", "last")
+            is_last = idx == len(rows) - 1
+            if has_bridge and (has_next or not is_last) and is_empty_cell(row.get("bridge", "")):
+                items.append(
+                    Item(
+                        "lint-state",
+                        "error",
+                        loc,
+                        f"Paragraph `{pid}` in `{sec_label}` has empty `Bridge`: state why the next paragraph follows logically",
+                    )
+                )
+            if has_next and nxt not in all_para_ids:
+                items.append(
+                    Item(
+                        "lint-state",
+                        "error",
+                        loc,
+                        f"Paragraph `{pid}` in `{sec_label}` points `Next` to `{nxt}`, which is not defined in outline.md",
+                    )
+                )
+    return items
+
+
+EVIDENCE_ID_RE = re.compile(r"\bE\d+\b")
+
+
+def pack_context(directory: Path, section: str) -> tuple[str | None, str | None]:
+    """Build an isolated context packet for a single section from .paper-stack/."""
+    outline_path = directory / "outline.md"
+    if not outline_path.is_file():
+        return None, f"{outline_path} does not exist: run outline first"
+
+    _, obody = split_header(read_text(outline_path))
+    secs = md_sections(obody)
+
+    matched_heading: str | None = None
+    matched_body: str = ""
+    for heading, body_part in secs.items():
+        if heading.startswith("paragraphs:"):
+            sec_label = heading.split(":", 1)[1].strip()
+            if same_name(sec_label, section):
+                matched_heading = sec_label
+                matched_body = body_part
+                break
+    if matched_heading is None:
+        available = [h.split(":", 1)[1].strip() for h in secs if h.startswith("paragraphs:")]
+        return None, f"outline.md has no `## Paragraphs: {section}` table (available: {', '.join(available) or 'none'})"
+
+    contract = section_contract_for(matched_heading)
+    max_zoom = str(contract["max_zoom"])
+    negative_constraints = str(contract["forbidden"])
+    isolate = bool(contract["isolate"])
+
+    sec_meta_row: dict[str, str] | None = None
+    if "sections" in secs:
+        for row, _ in table_rows(secs["sections"]):
+            if same_name(row.get("section", ""), matched_heading):
+                sec_meta_row = row
+                if row.get("max zoom", "").strip() and not is_empty_cell(row.get("max zoom", "")):
+                    max_zoom = row["max zoom"].strip()
+                if row.get("negative constraints", "").strip() and not is_empty_cell(row.get("negative constraints", "")):
+                    negative_constraints = row["negative constraints"].strip()
+                break
+
+    para_rows = table_rows(matched_body)
+    cited_claims = sorted(set(CLAIM_ID_RE.findall(matched_body)), key=lambda c: int(c[1:]))
+    cited_evidence: set[str] = set(EVIDENCE_ID_RE.findall(matched_body))
+
+    claims_by_id, _ = parse_claims(directory / "claims.md")
+    selected_claims: list[dict[str, str]] = []
+    for cid in cited_claims:
+        row = claims_by_id.get(cid)
+        if row:
+            selected_claims.append(row)
+            cited_evidence.update(EVIDENCE_ID_RE.findall(row.get("evidence", "")))
+
+    selected_evidence: list[dict[str, str]] = []
+    ev_path = directory / "evidence.md"
+    if ev_path.is_file() and cited_evidence:
+        for row, _ in table_rows(read_text(ev_path)):
+            eid = row.get("id", "").strip()
+            if eid in cited_evidence:
+                selected_evidence.append(row)
+
+    lock_central = ""
+    lock_reader = ""
+    lock_contribs = ""
+    lock_terms = ""
+    lock_path = directory / "story-lock.md"
+    if lock_path.is_file():
+        _, lbody = split_header(read_text(lock_path))
+        lsecs = md_sections(lbody)
+        lock_central = lsecs.get("central claim", "").strip()
+        lock_reader = lsecs.get("reader", "").strip()
+        lock_terms = lsecs.get("terms", "").strip()
+        if normalize_section_key(matched_heading) in ("abstract", "introduction", "discussion", "conclusion"):
+            lock_contribs = lsecs.get("contributions", "").strip()
+
+    out: list[str] = [
+        f"# Isolated Context Packet: {matched_heading}",
+        "",
+        "## Isolation & Writing Constraints",
+        f"- **Section role:** {contract['role']}",
+        f"- **Max zoom:** `{max_zoom}` (dropping below `{max_zoom}` into `L4` implementation details is a failure)"
+        if max_zoom.upper() != "L4"
+        else f"- **Max zoom:** `{max_zoom}`",
+        f"- **Negative constraints (FORBIDDEN):** {negative_constraints}",
+        "- **Immutable Logic Skeleton:** Do not reorder, merge, drop paragraphs, alter Topic sentence claims, or reverse Bridges.",
+        "- **Paragraph-boundary Given-New:** Paragraph k (k >= 2) sentence 1 MUST organically pick up paragraph k-1's `Ends with` concept.",
+    ]
+    if isolate:
+        out.append(
+            "- **Context barrier (HARD):** Do NOT open `sections/method.*`, method notes, raw training logs, or other `.paper-stack/` files."
+        )
+
+    if sec_meta_row:
+        out += [
+            "",
+            "## Section Metadata",
+            f"- Context: {sec_meta_row.get('context', '-')}",
+            f"- Content: {sec_meta_row.get('content', '-')}",
+            f"- Conclusion: {sec_meta_row.get('conclusion', '-')}",
+            f"- Budget: {sec_meta_row.get('budget', '-')}",
+        ]
+
+    if lock_central or lock_reader or lock_contribs:
+        out += ["", "## Story Lock Anchor"]
+        if lock_central:
+            out.append(f"- **Central claim:** {lock_central}")
+        if lock_reader:
+            out.append(f"- **Reader:** {lock_reader}")
+        if lock_contribs:
+            out += ["", "### Contributions", lock_contribs]
+
+    if lock_terms:
+        out += ["", "## Terms (use strictly)", lock_terms]
+
+    out += ["", "## Locked Logic Skeleton", "```text"]
+    for row, _ in para_rows:
+        pid = row.get("id", "-")
+        topic = row.get("topic sentence", "") or row.get("reader should understand", "-")
+        bridge = row.get("bridge", "")
+        nxt = row.get("next", "-")
+        out.append(f"[{pid}] Claim: {topic}")
+        if bridge and not is_empty_cell(bridge):
+            out.append(f"  └─ Bridge -> {nxt}: {bridge}")
+    out.append("```")
+
+    out += ["", f"## Paragraphs: {matched_heading}", matched_body]
+
+    out += ["", "## Cited Claims (exact allowed wording)"]
+    if selected_claims:
+        out += [
+            "| ID | Status | Scope | Allowed wording | Evidence |",
+            "|---|---|---|---|---|",
+        ]
+        for r in selected_claims:
+            allowed = r.get("allowed wording", "").strip()
+            if r.get("status", "").strip().lower() == "supported" and (is_empty_cell(allowed) or allowed.lower() == "as claimed"):
+                allowed = r.get("claim (as the authors want it)", "")
+            out.append(
+                f"| {md_cell(r.get('id', ''))} | {md_cell(r.get('status', ''))} | {md_cell(r.get('scope', ''))} | "
+                f"{md_cell(allowed)} | {md_cell(r.get('evidence', ''))} |"
+            )
+    else:
+        out.append("No claims cited in this section's paragraph table.")
+
+    out += ["", "## Cited Evidence Summary"]
+    if selected_evidence:
+        out += [
+            "| ID | What it shows | Key numbers | Conditions | Caveats | Source |",
+            "|---|---|---|---|---|---|",
+        ]
+        for r in selected_evidence:
+            src_cell = "[isolated — use Key numbers only]" if isolate else r.get("source", "")
+            out.append(
+                f"| {md_cell(r.get('id', ''))} | {md_cell(r.get('what it shows', ''))} | {md_cell(r.get('key numbers', ''))} | "
+                f"{md_cell(r.get('conditions', ''))} | {md_cell(r.get('caveats', ''))} | {md_cell(src_cell)} |"
+            )
+    else:
+        out.append("No evidence rows referenced by this section.")
+
+    return "\n".join(out) + "\n", None
+
+
+DISPLAY_MATH_RE = re.compile(
+    r"\\begin\{(?:equation|align|eqnarray|gather|multline)\*?\}|\\\[.*?\\\]|\$\$.*?\$\$",
+    re.S,
+)
+LOSS_NOTATION_RE = re.compile(
+    r"\\mathcal\{L\}|\\ell_|\\arg\s*\\?(?:min|max)|\\nabla\b|"
+    r"\b(?:loss function|objective function|cross[- ]entropy loss|MSE loss|KL divergence|L1 loss|L2 loss)\b",
+    re.I,
+)
+IMPL_LEAK_RE = re.compile(
+    r"\b(?:learning rate|batch size|AdamW|Adam optimizer|SGD|weight decay|cosine annealing|warmup|PyTorch|TensorFlow|"
+    r"CUDA|NVIDIA|RTX\s*\d+|A100|V100|H100|GPU hours?|\d+\s+epochs?)\b",
+    re.I,
+)
+CONTRACTION_RE = re.compile(
+    r"\b(?:don't|doesn't|didn't|can't|couldn't|won't|wouldn't|shouldn't|isn't|aren't|wasn't|weren't|"
+    r"haven't|hasn't|hadn't|it's|that's|there's|we're|they're|you're)\b",
+    re.I,
+)
+CITE_SUBJECT_INLINE_RE = re.compile(
+    r"(?:^|[.!?]\s+|\n\s*)(?:\\cite[a-z]*\*?(?:\[[^\]]*\])*\{[^}]+\}|\[\d+(?:\s*,\s*\d+)*\])\s+"
+    r"(?:show|shows|showed|propose|proposes|proposed|introduce|introduces|introduced|demonstrate|demonstrates|use|uses|used|present|presents|presented)\b",
+    re.I,
+)
+RW_AUTHOR_ENUM_RE = re.compile(
+    r"(?:\b[A-Z][a-z]+\s+et\s+al\.|\\cite[a-z]*\*?\{[^}]+\})\s*"
+    r"(?:\\cite[a-z]*\*?\{[^}]+\}\s*)?"
+    r"\b(?:propose|proposes|proposed|introduce|introduces|introduced|present|presents|presented|"
+    r"use|uses|used|employ|employs|employed|adopt|adopts|adopted|develop|develops|developed|extend|extends|extended)\b",
+    re.I,
+)
+RW_CONTRAST_RE = re.compile(
+    r"\b(?:however|unlike|in contrast|whereas|while|differ|differs|different|limitation|limitations|"
+    r"fail|fails|struggle|struggles|ours|our method|our approach|our framework|instead|by contrast|on the other hand)\b",
+    re.I,
+)
+WEAK_FUTURE_RE = re.compile(
+    r"\b(?:in the future,?\s+we\s+(?:plan|intend|hope|aim)\s+to|we leave\b.{0,40}\b(?:for|to) future work|as future work)\b",
+    re.I,
+)
+
+
+def line_at(text: str, pos: int) -> int:
+    return text.count("\n", 0, pos) + 1
+
+
+def check_leakage(docs: list[Doc], section: str) -> list[Item]:
+    """Static detector for L4 Method leakage, Related Work listing, and academic formality rules."""
+    items: list[Item] = []
+    sec_key = normalize_section_key(section)
+    is_no_l4 = sec_key in NO_L4_SECTIONS
+    is_rw = sec_key == "related work"
+    is_concl = sec_key in ("conclusion", "discussion")
+
+    for doc in docs:
+        if is_no_l4:
+            for m in DISPLAY_MATH_RE.finditer(doc.raw):
+                ln = line_at(doc.raw, m.start())
+                lvl = "error" if sec_key in ("abstract", "introduction") else "warning"
+                items.append(
+                    Item(
+                        "leakage",
+                        lvl,
+                        f"{doc.name}:{ln}",
+                        f"[L4-MATH] Display equation in {section}: move equations to Method (Max zoom: L3)",
+                        excerpt(doc.raw, m.start(), m.end()),
+                    )
+                )
+            for m in LOSS_NOTATION_RE.finditer(doc.raw):
+                ln = line_at(doc.raw, m.start())
+                items.append(
+                    Item(
+                        "leakage",
+                        "warning",
+                        f"{doc.name}:{ln}",
+                        f"[L4-LOSS] Loss/optimization detail `{m.group(0)}` in {section}: keep L4 formalism in Method",
+                        excerpt(doc.raw, m.start(), m.end()),
+                    )
+                )
+            for m in IMPL_LEAK_RE.finditer(doc.prose):
+                ln = line_at(doc.raw, m.start())
+                items.append(
+                    Item(
+                        "leakage",
+                        "warning",
+                        f"{doc.name}:{ln}",
+                        f"[L4-IMPL] Implementation/hyperparameter detail `{m.group(0)}` in {section}: move to Method or Experiments",
+                        excerpt(doc.raw, m.start(), m.end()),
+                    )
+                )
+
+        for m in CONTRACTION_RE.finditer(doc.prose):
+            ln = line_at(doc.raw, m.start())
+            items.append(
+                Item(
+                    "leakage",
+                    "warning",
+                    f"{doc.name}:{ln}",
+                    f"[FORMAL-CONTRACTION] Avoid contraction `{m.group(0)}` in academic prose",
+                    excerpt(doc.raw, m.start(), m.end()),
+                )
+            )
+        for m in re.finditer(r"!", doc.prose):
+            ln = line_at(doc.raw, m.start())
+            items.append(
+                Item(
+                    "leakage",
+                    "warning",
+                    f"{doc.name}:{ln}",
+                    "[FORMAL-EXCLAMATION] Avoid exclamation marks in academic prose",
+                    excerpt(doc.raw, m.start(), m.end()),
+                )
+            )
+
+        for p_start, p_end in paragraphs(doc):
+            raw_para = doc.raw[p_start:p_end]
+            for m_cs in CITE_SUBJECT_INLINE_RE.finditer(raw_para):
+                pos = p_start + m_cs.start()
+                ln = line_at(doc.raw, pos)
+                items.append(
+                    Item(
+                        "leakage",
+                        "warning",
+                        f"{doc.name}:{ln}",
+                        "[FORMAL-CITE-SUBJECT] Do not use a citation as the grammatical subject (`Author et al. \\cite{...} show`)",
+                        excerpt(doc.raw, pos, min(p_end, pos + 70)),
+                    )
+                )
+
+            if is_rw:
+                enum_hits = len(RW_AUTHOR_ENUM_RE.findall(raw_para))
+                has_contrast = bool(RW_CONTRAST_RE.search(doc.prose[p_start:p_end]))
+                if enum_hits >= 3 and not has_contrast:
+                    ln = line_at(doc.raw, p_start)
+                    items.append(
+                        Item(
+                            "leakage",
+                            "warning",
+                            f"{doc.name}:{ln}",
+                            f"[RW-LISTING] Related Work paragraph lists {enum_hits} works sequentially without contrastive synthesis or boundary against our approach",
+                            excerpt(doc.raw, p_start, min(p_end, p_start + 80)),
+                        )
+                    )
+
+            if is_concl:
+                m_fw = WEAK_FUTURE_RE.search(doc.prose[p_start:p_end])
+                if m_fw:
+                    ln = line_at(doc.raw, p_start + m_fw.start())
+                    items.append(
+                        Item(
+                            "leakage",
+                            "warning",
+                            f"{doc.name}:{ln}",
+                            "[WEAK-FUTURE] Avoid ending with a weak Future Work shopping list; close with conclusions and broader implications",
+                            excerpt(doc.raw, p_start + m_fw.start(), p_start + m_fw.end()),
+                        )
+                    )
+    return items
+
+
+FLOW_STOPWORDS = {
+    "this", "that", "these", "those", "with", "from", "into", "over", "under", "about", "above", "below",
+    "between", "through", "during", "before", "after", "their", "there", "where", "which", "while", "when",
+    "what", "have", "has", "been", "being", "were", "will", "would", "could", "should", "also", "more",
+    "most", "some", "such", "than", "then", "them", "they", "only", "both", "each", "other", "many",
+    "much", "very", "well", "used", "using", "make", "makes", "made", "show", "shows", "shown", "work",
+    "paper", "method", "approach", "model", "models", "however", "moreover", "furthermore", "additionally",
+}
+BACKREF_RE = re.compile(
+    r"\b(?:this|these|that|those|such|its|their|the former|the latter|to address this|to overcome this|to mitigate this)\b",
+    re.I,
+)
+EMPTY_OPENER_RE = re.compile(
+    r"^\s*(?:moreover|furthermore|additionally|besides|in addition|next|second|third|also)\b[,\s]",
+    re.I,
+)
+
+
+def content_stems(text: str) -> set[str]:
+    out: set[str] = set()
+    for w in words(text):
+        wl = w.lower()
+        if len(wl) >= 4 and wl not in FLOW_STOPWORDS and wl.isalpha():
+            out.add(wl[:5])
+    return out
+
+
+def check_flow(docs: list[Doc]) -> list[Item]:
+    """Static checks for inter-paragraph Given-New continuity, wall-of-text paragraphs, and em-dash overuse."""
+    items: list[Item] = []
+    for doc in docs:
+        paras = paragraphs(doc)
+        prev_last_sent: str | None = None
+        for p_start, p_end in paras:
+            prose_p = doc.prose[p_start:p_end]
+            raw_p = doc.raw[p_start:p_end]
+            w_list = words(prose_p)
+            ln = line_at(doc.raw, p_start)
+            if len(w_list) > 220:
+                items.append(
+                    Item(
+                        "flow",
+                        "warning",
+                        f"{doc.name}:{ln}",
+                        f"[FLOW-LONG-PARA] Paragraph has {len(w_list)} words (>220): consider splitting into one-message paragraphs",
+                        excerpt(doc.raw, p_start, min(p_end, p_start + 60)),
+                    )
+                )
+            dash_count = len(re.findall(r"—|---", raw_p))
+            if dash_count >= 3:
+                items.append(
+                    Item(
+                        "flow",
+                        "warning",
+                        f"{doc.name}:{ln}",
+                        f"[FLOW-DASH] Paragraph uses {dash_count} em-dashes: replace with colons, commas, parentheses, or separate sentences",
+                        excerpt(doc.raw, p_start, min(p_end, p_start + 60)),
+                    )
+                )
+            sents = split_sentences(doc.prose, p_start, p_end)
+            if len(sents) >= 2 and len(w_list) >= 20:
+                first_sent = doc.prose[sents[0][0] : sents[0][1]]
+                last_sent = doc.prose[sents[-1][0] : sents[-1][1]]
+                if prev_last_sent is not None:
+                    overlap = content_stems(prev_last_sent) & content_stems(first_sent)
+                    has_backref = bool(BACKREF_RE.search(first_sent))
+                    if not overlap and not has_backref and EMPTY_OPENER_RE.search(first_sent):
+                        items.append(
+                            Item(
+                                "flow",
+                                "warning",
+                                f"{doc.name}:{ln}",
+                                "[FLOW-BOUNDARY] Paragraph opens with a generic connective and shares no concept/back-reference with the previous paragraph's ending (Given-New break candidate)",
+                                excerpt(doc.raw, sents[0][0], min(sents[0][1], sents[0][0] + 80)),
+                            )
+                        )
+                prev_last_sent = last_sent
+            else:
+                prev_last_sent = None
     return items
 
 
@@ -2303,6 +2911,15 @@ def main(argv: list[str] | None = None) -> int:
     table_options(p_macros)
     p_macros.add_argument("--prefix", default="", help="optional ASCII-letter prefix for macro names")
     p_macros.add_argument("--decimals", type=int, default=1, help="decimal places for formatted numbers (default: 1)")
+    p_pack = sub.add_parser("pack-context", help="build an isolated context packet for a single section from .paper-stack/")
+    p_pack.add_argument("--section", required=True, help="section name matching `## Paragraphs: <Section>` in outline.md")
+    p_pack.add_argument("--dir", default=".paper-stack", help="the work folder (default: .paper-stack)")
+    p_pack.add_argument("--out", help="optional output path (prints to stdout when omitted)")
+    p_leak = sub.add_parser("leakage", help="check for L4 Method leakage, Related Work listing, and academic formality violations")
+    manuscript(p_leak)
+    p_leak.add_argument("--section", required=True, help="section name (e.g. Abstract, Introduction, Related Work, Method, Conclusion)")
+    p_flow = sub.add_parser("flow", help="check inter-paragraph Given-New boundaries, wall-of-text paragraphs, and em-dash overuse")
+    manuscript(p_flow)
 
     args = parser.parse_args(argv)
 
@@ -2413,6 +3030,20 @@ def main(argv: list[str] | None = None) -> int:
             print(render_status(st), end="")
         return 0
 
+    if args.command == "pack-context":
+        packet, err = pack_context(Path(args.dir), args.section)
+        if err is not None or packet is None:
+            print(err or "Failed to build context packet.", file=sys.stderr)
+            return 1
+        if args.out:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(packet, encoding="utf-8")
+            print(f"Wrote isolated context packet to {out_path}")
+        else:
+            print(packet, end="")
+        return 0
+
     if args.command == "hash":
         path = Path(args.file)
         if not path.is_file():
@@ -2489,6 +3120,10 @@ def main(argv: list[str] | None = None) -> int:
         sections["placeholders"] = check_placeholders(docs)
     if args.command in ("flags", "all"):
         sections["flags"] = check_flags(docs)
+    if args.command == "leakage":
+        sections["leakage"] = check_leakage(docs, args.section)
+    if args.command == "flow":
+        sections["flow"] = check_flow(docs)
     return emit(args, sections, docs, warnings)
 
 
