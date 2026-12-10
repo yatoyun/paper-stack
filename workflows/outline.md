@@ -17,7 +17,7 @@ Run `python3 -I -B <skill folder>/scripts/paper_audit.py gate --lock-only` from 
    - `Topic sentence`: the exact 1-sentence claim this paragraph establishes (`1 paragraph = 1 topic sentence`).
    - `Bridge`: the explicit logical link explaining *why* the next paragraph follows (e.g., `Contrast / Problem:`, `Root cause:`, `Insight / Pivot:`, `Concretization:`, `Contrastive boundary:`). Use `-` only for the last paragraph of the section.
    - `Given`, `New`, `Claims and evidence`, `Ends with`, `Next`.
-   Fit the roles to this paper. A typical introduction (background, existing approaches, gap, insight, method, contributions) is an example, not a template.
+   Fit the roles to this paper, while ensuring **Introduction** walks a non-specialist reader patiently through the **5-beat funnel** (4–5+ paragraphs, never a 2–3 paragraph jump from topic straight to method): (1) Topic & real-world motivation (`L1`), (2) Dominant paradigm & concrete setup (`L1→L2`), (3) Specific failure mode & intuitive root cause (`L2`), (4) Key insight & why it resolves that cause (`L2→L3`), (5) Conceptual approach, contributions, and empirical payoff (`L3`).
 4. **Check the Logic Skeleton.**
    - Every paragraph has one clear `Topic sentence`, its `Given` was established earlier, and every non-final `Bridge` states a valid causal/logical necessity (no unstated premises or causal reversals).
    - No paragraph in `Abstract`, `Introduction`, or `Related Work` plans `L4` implementation details (equations, loss breakdowns, module internals, hyperparameters).

@@ -13,6 +13,7 @@ Run from the paper project root on the drafted section(s):
 ```sh
 python3 -I -B <skill folder>/scripts/paper_audit.py leakage <file> --section "<Section>"
 python3 -I -B <skill folder>/scripts/paper_audit.py flow <file>
+python3 -I -B <skill folder>/scripts/paper_audit.py tables <file>
 ```
 
 Keep the mechanical output for the parent reconciliation step. Do NOT hand it to the isolated auditor, so the auditor forms an independent reading.
@@ -33,6 +34,11 @@ Give the auditor this exact 3-part mechanical task:
    - For Abstract, Introduction, and Related Work, extract verbatim (with `file:line`) every sentence that leaks `L4` implementation details (equations, loss decompositions, module internals, step-by-step pipelines, hyperparameters) or violates `references/section-contracts.md` (including Related Work explaining our method beyond 1–2 contrastive sentences at the end of a subsection).
 3. **Related Work Listing Detection:**
    - Flag every Related Work paragraph that degrades into sequential paper enumeration (`A did X. B did Y.`) lacking a comparison axis, synthesis across works, or explicit structural contrast with our approach.
+4. **Method Equation Bloat & Results "So What?" Check:**
+   - For Method, flag boilerplate display equations that obscure the 1–3 core novel mechanisms.
+   - For Results and Ablation, flag paragraphs that merely recite table numbers without stating a clear comparative delta or concluding takeaway ("So what?").
+5. **Non-Specialist Onboarding & Funnel Completeness (Abstract & Introduction):**
+   - Check whether a reader outside the micro-subfield is walked patiently through all 5 beats: (1) plain-language topic & why it matters, (2) dominant paradigm, (3) concrete failure mode & intuitive root cause, (4) key insight & why it fixes the cause, (5) conceptual approach & empirical payoff. Flag any skipped beat or abrupt jump from "Task X is important" directly to "We propose Y" as a major L3 gap.
 
 ## Step 3: Parent reconciliation & Skeleton Drift check
 

@@ -1300,7 +1300,7 @@ class SkillIntegrity(unittest.TestCase):
                     "workflows/unslop.md", "workflows/verify.md", "workflows/review.md",
                     "workflows/reflect.md", "workflows/exemplars.md", "workflows/status.md",
                     "workflows/help.md", "workflows/setup.md",
-                    "references/state-files.md", "references/hosts.md", "references/worker.md",
+                    "references/state-files.md", "references/hosts.md", "references/worker.md", "references/table-and-figure-patterns.md",
                     "scripts/paper_audit.py", "scripts/blind_pair.py", "scripts/log_decision.py"):
             self.assertTrue((SKILL / rel).is_file(), f"missing file: {rel}")
             if rel.startswith("workflows/"):
@@ -1761,6 +1761,251 @@ class LogicSkeletonIsolationAndAudit(Base):
         self.assertEqual(len(jumps), 1, items)
         self.assertEqual(jumps[0]["level"], "info")
         self.assertIn("Spectral graph Laplacians", jumps[0]["context"])
+
+
+    def test_method_equation_bloat_and_boilerplate_detection(self) -> None:
+        self.write(
+            "method.tex",
+            r"""
+            We project the input features through a standard block.
+            \begin{equation}
+            h_1 = \mathrm{LayerNorm}(x)
+            \end{equation}
+            \begin{equation}
+            h_2 = \mathrm{MLP}(h_1)
+            \end{equation}
+            \begin{equation}
+            p = \mathrm{Softmax}(h_2)
+            \end{equation}
+            \begin{equation}
+            y_1 = \mathrm{Linear}(p)
+            \end{equation}
+            \begin{equation}
+            y_2 = \mathrm{ReLU}(y_1)
+            \end{equation}
+            \begin{equation}
+            \mathcal{L}_{\mathrm{ours}} = \sum_{t=1}^{T} w_t \cdot \ell_{\mathrm{align}}(z_t, \hat{z}_t)
+            \end{equation}
+            """,
+        )
+        res = run(AUDIT, "leakage", "method.tex", "--section", "Method", "--json", cwd=self.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        items = json.loads(res.stdout)["checks"]["leakage"]
+        bp = [i for i in items if "[METHOD-BOILERPLATE-EQ]" in i["message"]]
+        dens = [i for i in items if "[METHOD-EQ-DENSITY]" in i["message"]]
+        self.assertEqual(len(bp), 5, bp)
+        self.assertEqual(len(dens), 1, dens)
+
+        # `\sum_{j}` and `\arg\max_{k}` mark a non-standard formulation even when a subscript follows.
+        self.write(
+            "method_cues.tex",
+            r"""
+            \begin{equation}
+            h = \sum_{j} \mathrm{MLP}(x_j)
+            \end{equation}
+
+            \begin{equation}
+            \hat{y} = \arg\max_{k} \mathrm{Softmax}(s)_k
+            \end{equation}
+
+            \begin{equation}
+            z = \mathrm{LN}(x) + \mathrm{MLP}(\mathrm{LN}(x))
+            \end{equation}
+            """,
+        )
+        res = run(AUDIT, "leakage", "method_cues.tex", "--section", "Method", "--json", cwd=self.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        bp = [i for i in json.loads(res.stdout)["checks"]["leakage"] if "[METHOD-BOILERPLATE-EQ]" in i["message"]]
+        self.assertEqual([i["location"] for i in bp], ["method_cues.tex:9"], bp)
+
+    def test_results_number_dump_overprecision_and_no_takeaway(self) -> None:
+        self.write(
+            "results_bad.tex",
+            r"""
+            Model A gets 81.2, Model B gets 82.5, Model C gets 83.1, Model D gets 84.4, and Model E gets 85.7 on Split 1.
+            On Split 2, Model A gets 71.1, Model B gets 72.3, and Model E reaches 88.432\% across all test clips.
+            """,
+        )
+        res = run(AUDIT, "leakage", "results_bad.tex", "--section", "Results", "--json", cwd=self.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        msgs = "\n".join(i["message"] for i in json.loads(res.stdout)["checks"]["leakage"])
+        self.assertIn("[RESULT-NUM-DUMP]", msgs)
+        self.assertIn("[RESULT-OVERPRECISION]", msgs)
+        self.assertIn("[RESULT-NO-TAKEAWAY]", msgs)
+
+        self.write(
+            "results_good.tex",
+            r"""
+            Adding temporal alignment raises AUC by +3.4 points on the crowded split (Table 1).
+            Because the gain disappears on static scenes, this confirms that motion blur is the primary bottleneck.
+            """,
+        )
+        res_ok = run(AUDIT, "leakage", "results_good.tex", "--section", "Results", "--json", cwd=self.dir)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+        self.assertEqual(json.loads(res_ok.stdout)["checks"]["leakage"], [])
+
+        # Digits in model names and labels are not reported values, and table cells are left to `tables`.
+        self.write(
+            "results_names.tex",
+            r"""
+            We compare ResNet-50, ViT-B/16 and ViT-L/16 backbones in Table 2 on 3 datasets.
+
+            \begin{tabular}{lc}
+            \toprule
+            Method & Acc \\
+            \midrule
+            A & 84.231\% \\
+            \bottomrule
+            \end{tabular}
+            """,
+        )
+        res_names = run(AUDIT, "leakage", "results_names.tex", "--section", "Results", "--json", cwd=self.dir)
+        self.assertEqual(res_names.returncode, 0, res_names.stderr)
+        self.assertEqual(json.loads(res_names.stdout)["checks"]["leakage"], [])
+
+    def test_tables_static_craftsmanship_linter(self) -> None:
+        self.write(
+            "bad_table.tex",
+            r"""
+            \begin{table}[t]
+            \centering
+            \caption{Ablation study.}
+            \begin{tabular}{|l|c|c|}
+            \hline
+            Method & Acc & AP \\
+            \hline
+            Baseline & 84.6 & 71.2 \\
+            w/o Module A & 85.412 & 72.1 \\
+            w/o Module B & 86.9 & 72.85 \\
+            Ours + Module C & 89.1 & 75.6 \\
+            \hline
+            \end{tabular}
+            \end{table}
+            """,
+        )
+        res = run(AUDIT, "tables", "bad_table.tex", "--json", cwd=self.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        msgs = "\n".join(i["message"] for i in json.loads(res.stdout)["checks"]["tables"])
+        self.assertIn("[TABLE-VRULE]", msgs)
+        self.assertIn("[TABLE-HLINE]", msgs)
+        self.assertIn("[TABLE-NO-ARROW]", msgs)
+        self.assertIn("[TABLE-NO-HIGHLIGHT]", msgs)
+        self.assertIn("[TABLE-PRECISION]", msgs)
+        self.assertIn("[TABLE-ABLATION-VERBOSE]", msgs)
+        self.assertIn("[TABLE-WEAK-CAPTION]", msgs)
+
+        self.write(
+            "good_table.tex",
+            r"""
+            \begin{table}[t]
+            \centering
+            \caption{\textbf{Component ablation on Benchmark-X (val).} Combining A and B adds +3.8 Acc over baseline; default setting is shaded in gray.}
+            \begin{tabular}{ccccc}
+            \toprule
+            A & B & C & Acc ($\uparrow$) & AP ($\uparrow$) \\
+            \midrule
+                       &            &            & 84.6 & 71.2 \\
+            \checkmark &            &            & 86.9 & 72.8 \\
+            \checkmark & \checkmark &            & \underline{88.4} & \underline{74.0} \\
+            \rowcolor{gray!12}
+            \checkmark & \checkmark & \checkmark & \textbf{89.1} & \textbf{75.6} \\
+            \bottomrule
+            \end{tabular}
+            \end{table}
+            """,
+        )
+        res_ok = run(AUDIT, "tables", "good_table.tex", "--json", cwd=self.dir)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+        self.assertEqual(json.loads(res_ok.stdout)["checks"]["tables"], [])
+
+        # Column specs with nested braces (`@{}`, `p{2cm}`) or a position argument are read whole.
+        self.write(
+            "nested_specs.tex",
+            r"""
+            \begin{tabular}{@{}l|cc@{}}
+            \toprule
+            Method & Acc $\uparrow$ & AP $\uparrow$ \\
+            \bottomrule
+            \end{tabular}
+
+            \begin{tabular}[t]{l|c}
+            \hline
+            Method & Acc $\uparrow$ \\
+            \hline
+            \end{tabular}
+
+            \begin{tabular}{lp{2cm}|c}
+            \toprule
+            Method & Note & Acc $\uparrow$ \\
+            \bottomrule
+            \end{tabular}
+            """,
+        )
+        res_nested = run(AUDIT, "tables", "nested_specs.tex", "--json", cwd=self.dir)
+        self.assertEqual(res_nested.returncode, 0, res_nested.stderr)
+        nested = json.loads(res_nested.stdout)["checks"]["tables"]
+        self.assertEqual(
+            sorted((i["location"], i["message"].split("]")[0] + "]") for i in nested),
+            [
+                ("nested_specs.tex:1", "[TABLE-VRULE]"),
+                ("nested_specs.tex:13", "[TABLE-VRULE]"),
+                ("nested_specs.tex:7", "[TABLE-HLINE]"),
+                ("nested_specs.tex:7", "[TABLE-VRULE]"),
+            ],
+        )
+
+
+    def test_abstract_and_intro_funnel_scaffolding(self) -> None:
+        # 1. Abrupt Abstract opening with "We propose..." and only 2 sentences
+        self.write(
+            "abrupt_abs.tex",
+            "We propose a new framework called FooNet for video understanding. It reaches 89.1\\% accuracy on Benchmark-X.\n",
+        )
+        res = run(AUDIT, "leakage", "abrupt_abs.tex", "--section", "Abstract", "--json", cwd=self.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        msgs = "\n".join(i["message"] for i in json.loads(res.stdout)["checks"]["leakage"])
+        self.assertIn("[ABST-NO-GROUNDING]", msgs)
+        self.assertIn("[ABST-TOO-ABRUPT]", msgs)
+
+        # 2. Well-grounded 5-beat Abstract passes cleanly
+        self.write(
+            "good_abs.tex",
+            (
+                "Detecting rare anomalies in untrimmed surveillance streams is critical for urban safety. "
+                "Existing weakly supervised detectors rely on clip-level multiple instance learning. "
+                "However, because short anomaly bursts are diluted by long normal segments, these models miss subtle events. "
+                "We address this bottleneck by aligning temporal context before scoring candidate windows. "
+                "Across two public benchmarks, our conceptual framework raises frame-level AUC by 3.4 points over strong baselines.\n"
+            ),
+        )
+        res_ok = run(AUDIT, "leakage", "good_abs.tex", "--section", "Abstract", "--json", cwd=self.dir)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+        self.assertEqual(json.loads(res_ok.stdout)["checks"]["leakage"], [])
+
+        # 3. Introduction outline with only 2 paragraphs triggers [SKELETON-INTRO-JUMP] warning
+        self.write(
+            ".paper-stack/outline.md",
+            """
+            # Outline
+            lock_version: 1
+            status: draft
+            hash: -
+
+            ## Sections
+            | Section | Max zoom | Negative constraints |
+            |---|---|---|
+            | Introduction | L3 | No equations |
+
+            ## Paragraphs: Introduction
+            | ID | Role | Topic sentence | Bridge | Given | New | Claims and evidence | Ends with | Next |
+            |---|---|---|---|---|---|---|---|---|
+            | P-intro-1 | Topic | Task X is important. | Jump to our method. | - | Topic | - | Topic | P-intro-2 |
+            | P-intro-2 | Method | We propose FooNet. | - | Topic | FooNet | - | FooNet | - |
+            """,
+        )
+        lint = run(AUDIT, "lint-state", "--json", cwd=self.dir)
+        l_msgs = "\n".join(i["message"] for i in json.loads(lint.stdout)["sections"]["lint-state"])
+        self.assertIn("[SKELETON-INTRO-JUMP]", l_msgs)
 
 
 if __name__ == "__main__":
