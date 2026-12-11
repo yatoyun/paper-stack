@@ -1300,7 +1300,7 @@ class SkillIntegrity(unittest.TestCase):
                     "workflows/unslop.md", "workflows/verify.md", "workflows/review.md",
                     "workflows/reflect.md", "workflows/exemplars.md", "workflows/status.md",
                     "workflows/help.md", "workflows/setup.md",
-                    "references/state-files.md", "references/hosts.md", "references/worker.md",
+                    "references/state-files.md", "references/hosts.md", "references/worker.md", "references/table-and-figure-patterns.md",
                     "scripts/paper_audit.py", "scripts/blind_pair.py", "scripts/log_decision.py"):
             self.assertTrue((SKILL / rel).is_file(), f"missing file: {rel}")
             if rel.startswith("workflows/"):
@@ -1545,6 +1545,8 @@ class LogicSkeletonIsolationAndAudit(Base):
         packet = out_file.read_text(encoding="utf-8")
         self.assertIn("# Isolated Context Packet: Introduction", packet)
         self.assertIn("Max zoom:** `L3`", packet)
+        # The isolated writer sees the 5-beat funnel, not a "compress it" role.
+        self.assertIn("5-beat funnel", packet)
         self.assertIn("C1", packet)
         self.assertIn("84.2", packet)
         self.assertIn("[isolated — use Key numbers only]", packet)
@@ -1761,6 +1763,439 @@ class LogicSkeletonIsolationAndAudit(Base):
         self.assertEqual(len(jumps), 1, items)
         self.assertEqual(jumps[0]["level"], "info")
         self.assertIn("Spectral graph Laplacians", jumps[0]["context"])
+
+
+    def test_method_equation_bloat_and_boilerplate_detection(self) -> None:
+        self.write(
+            "method.tex",
+            r"""
+            We project the input features through a standard block.
+            \begin{equation}
+            h_1 = \mathrm{LayerNorm}(x)
+            \end{equation}
+            \begin{equation}
+            h_2 = \mathrm{MLP}(h_1)
+            \end{equation}
+            \begin{equation}
+            p = \mathrm{Softmax}(h_2)
+            \end{equation}
+            \begin{equation}
+            y_1 = \mathrm{Linear}(p)
+            \end{equation}
+            \begin{equation}
+            y_2 = \mathrm{ReLU}(y_1)
+            \end{equation}
+            \begin{equation}
+            \mathcal{L}_{\mathrm{ours}} = \sum_{t=1}^{T} w_t \cdot \ell_{\mathrm{align}}(z_t, \hat{z}_t)
+            \end{equation}
+            """,
+        )
+        res = run(AUDIT, "leakage", "method.tex", "--section", "Method", "--json", cwd=self.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        items = json.loads(res.stdout)["checks"]["leakage"]
+        bp = [i for i in items if "[METHOD-BOILERPLATE-EQ]" in i["message"]]
+        dens = [i for i in items if "[METHOD-EQ-DENSITY]" in i["message"]]
+        self.assertEqual(len(bp), 5, bp)
+        self.assertEqual(len(dens), 1, dens)
+
+        # `\sum_{j}` and `\arg\max_{k}` mark a non-standard formulation even when a subscript follows.
+        self.write(
+            "method_cues.tex",
+            r"""
+            \begin{equation}
+            h = \sum_{j} \mathrm{MLP}(x_j)
+            \end{equation}
+
+            \begin{equation}
+            \hat{y} = \arg\max_{k} \mathrm{Softmax}(s)_k
+            \end{equation}
+
+            \begin{equation}
+            z = \mathrm{LN}(x) + \mathrm{MLP}(\mathrm{LN}(x))
+            \end{equation}
+
+            \begin{equation}
+            \mathcal{L}_{\mathrm{cls}} = \mathrm{CE}(\hat{y}, y)
+            \end{equation}
+
+            \begin{equation}
+            \mathcal{L} = \mathrm{CE}(\hat{y}, y) + \lambda \mathcal{L}_{\mathrm{align}}
+            \end{equation}
+            """,
+        )
+        # A standard loss named `\mathcal{L}_{cls}` is still boilerplate; a total loss that adds a new term is not.
+        # Method sections under other common names get the same checks.
+        for section in ("Method", "Method Overview", "Our Approach"):
+            res = run(AUDIT, "leakage", "method_cues.tex", "--section", section, "--json", cwd=self.dir)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            bp = [i for i in json.loads(res.stdout)["checks"]["leakage"] if "[METHOD-BOILERPLATE-EQ]" in i["message"]]
+            self.assertEqual([i["location"] for i in bp], ["method_cues.tex:9", "method_cues.tex:13"], (section, bp))
+
+    def test_results_number_dump_overprecision_and_no_takeaway(self) -> None:
+        self.write(
+            "results_bad.tex",
+            r"""
+            Model A gets 81.2, Model B gets 82.5, Model C gets 83.1, Model D gets 84.4, and Model E gets 85.7 on Split 1.
+            On Split 2, Model A gets 71.1, Model B gets 72.3, and Model E reaches 88.432\% across all test clips.
+            """,
+        )
+        res = run(AUDIT, "leakage", "results_bad.tex", "--section", "Results", "--json", cwd=self.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        msgs = "\n".join(i["message"] for i in json.loads(res.stdout)["checks"]["leakage"])
+        self.assertIn("[RESULT-NUM-DUMP]", msgs)
+        self.assertIn("[RESULT-OVERPRECISION]", msgs)
+        self.assertIn("[RESULT-NO-TAKEAWAY]", msgs)
+
+        self.write(
+            "results_good.tex",
+            r"""
+            Adding temporal alignment raises AUC by +3.4 points on the crowded split (Table 1).
+            Because the gain disappears on static scenes, this confirms that motion blur is the primary bottleneck.
+            """,
+        )
+        res_ok = run(AUDIT, "leakage", "results_good.tex", "--section", "Results", "--json", cwd=self.dir)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+        self.assertEqual(json.loads(res_ok.stdout)["checks"]["leakage"], [])
+
+        # Digits in model names and labels are not reported values, and table cells are left to `tables`.
+        self.write(
+            "results_names.tex",
+            r"""
+            We compare ResNet-50, ViT-B/16 and ViT-L/16 backbones in Table 2 on 3 datasets.
+
+            \begin{tabular}{lc}
+            \toprule
+            Method & Acc \\
+            \midrule
+            A & 84.231\% \\
+            \bottomrule
+            \end{tabular}
+            """,
+        )
+        res_names = run(AUDIT, "leakage", "results_names.tex", "--section", "Results", "--json", cwd=self.dir)
+        self.assertEqual(res_names.returncode, 0, res_names.stderr)
+        self.assertEqual(json.loads(res_names.stdout)["checks"]["leakage"], [])
+
+        # The usual over-precise sentence: 2-decimal percentages and "outperforming" in place of a takeaway.
+        # A section named "Ablation Study" gets the same checks; 0.93 AUC and 32.45 dB keep their usual decimals.
+        self.write(
+            "results_dump.tex",
+            r"""
+            Our method achieves 84.23\% accuracy, outperforming Baseline A (81.47\%), Baseline B (79.82\%), and Baseline C (78.91\%).
+
+            AUC rises from 0.91 to 0.93 and PSNR from 32.41 dB to 32.45 dB, which suggests that the gate mainly sharpens boundaries.
+            """,
+        )
+        res_dump = run(AUDIT, "leakage", "results_dump.tex", "--section", "Ablation Study", "--json", cwd=self.dir)
+        self.assertEqual(res_dump.returncode, 0, res_dump.stderr)
+        found = sorted((i["location"], i["message"].split("]")[0] + "]") for i in json.loads(res_dump.stdout)["checks"]["leakage"])
+        self.assertEqual(
+            found,
+            [("results_dump.tex:1", "[RESULT-NO-TAKEAWAY]")] + [("results_dump.tex:1", "[RESULT-OVERPRECISION]")] * 4,
+        )
+
+        # Setup paragraphs and table floats list settings and cells, not results to interpret;
+        # a sentence that merely starts with "Training" is still results prose.
+        self.write(
+            "results_setup.tex",
+            r"""
+            \paragraph{Setup.} All models are trained for 80 epochs on 2,400 images with batch size 16 and 5 seeds.
+
+            \begin{table}[t]
+            \caption{mIoU over 5 seeds at 2 resolutions, 3 splits and 4 noise levels.}
+            \begin{tabular}{lc}
+            \toprule
+            Method & mIoU $\uparrow$ \\
+            \midrule
+            A & 38.4 \\
+            B & 41.2 \\
+            C & 43.0 \\
+            D & \textbf{44.1} \\
+            \bottomrule
+            \end{tabular}
+            \end{table}
+
+            Training with the augmentation gives 41.2 mIoU at night, 47.9 at dusk, 61.0 by day and 52.3 on average.
+            """,
+        )
+        res_setup = run(AUDIT, "leakage", "results_setup.tex", "--section", "Experiments", "--json", cwd=self.dir)
+        self.assertEqual(res_setup.returncode, 0, res_setup.stderr)
+        setup_found = [(i["location"], i["message"].split("]")[0] + "]") for i in json.loads(res_setup.stdout)["checks"]["leakage"]]
+        self.assertEqual(setup_found, [("results_setup.tex:17", "[RESULT-NO-TAKEAWAY]")])
+
+        # Everything under a setup heading is setup, down to its own sub-subsections, until the next
+        # heading of the same or a higher level. A section named like a setup heading gets no results checks.
+        self.write(
+            "results_setup_sub.tex",
+            r"""
+            \section{Experiments}
+            \subsection{Experimental Setup}\label{sec:setup}
+            We use 3 datasets with 2,400, 1,200 and 800 images, a batch size of 16, 80 epochs and 5 seeds for every run.
+
+            \subsubsection{Backbone}
+            The encoder has 4 stages with 64, 128, 256 and 512 channels and 2 heads.
+
+            \subsection{Main Results}
+            Our method reaches 41.2 mIoU at night, 47.9 at dusk, 61.0 by day and 52.3 on average.
+            """,
+        )
+        res_sub = run(AUDIT, "leakage", "results_setup_sub.tex", "--section", "Experiments", "--json", cwd=self.dir)
+        self.assertEqual(res_sub.returncode, 0, res_sub.stderr)
+        sub_found = [(i["location"], i["message"].split("]")[0] + "]") for i in json.loads(res_sub.stdout)["checks"]["leakage"]]
+        self.assertEqual(sub_found, [("results_setup_sub.tex:9", "[RESULT-NO-TAKEAWAY]")])
+        res_named = run(AUDIT, "leakage", "results_dump.tex", "--section", "Experimental Setup", "--json", cwd=self.dir)
+        self.assertEqual(res_named.returncode, 0, res_named.stderr)
+        self.assertEqual(json.loads(res_named.stdout)["checks"]["leakage"], [])
+
+    def test_tables_static_craftsmanship_linter(self) -> None:
+        self.write(
+            "bad_table.tex",
+            r"""
+            \begin{table}[t]
+            \centering
+            \caption{Ablation study.}
+            \begin{tabular}{|l|c|c|}
+            \hline
+            Method & Acc & AP \\
+            \hline
+            Baseline & 84.6 & 71.2 \\
+            w/o Module A & 85.412 & 72.1 \\
+            w/o Module B & 86.9 & 72.85 \\
+            Ours + Module C & 89.1 & 75.6 \\
+            \hline
+            \end{tabular}
+            \end{table}
+            """,
+        )
+        res = run(AUDIT, "tables", "bad_table.tex", "--json", cwd=self.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        msgs = "\n".join(i["message"] for i in json.loads(res.stdout)["checks"]["tables"])
+        self.assertIn("[TABLE-VRULE]", msgs)
+        self.assertIn("[TABLE-HLINE]", msgs)
+        self.assertIn("[TABLE-NO-ARROW]", msgs)
+        self.assertIn("[TABLE-NO-HIGHLIGHT]", msgs)
+        self.assertIn("[TABLE-PRECISION]", msgs)
+        self.assertIn("[TABLE-ABLATION-VERBOSE]", msgs)
+        self.assertIn("[TABLE-WEAK-CAPTION]", msgs)
+
+        self.write(
+            "good_table.tex",
+            r"""
+            \begin{table}[t]
+            \centering
+            \caption{\textbf{Component ablation on Benchmark-X (val).} Combining A and B adds +3.8 Acc over baseline; default setting is shaded in gray.}
+            \begin{tabular}{ccccc}
+            \toprule
+            A & B & C & Acc ($\uparrow$) & AP ($\uparrow$) \\
+            \midrule
+                       &            &            & 84.6 & 71.2 \\
+            \checkmark &            &            & 86.9 & 72.8 \\
+            \checkmark & \checkmark &            & \underline{88.4} & \underline{74.0} \\
+            \rowcolor{gray!12}
+            \checkmark & \checkmark & \checkmark & \textbf{89.1} & \textbf{75.6} \\
+            \bottomrule
+            \end{tabular}
+            \end{table}
+            """,
+        )
+        res_ok = run(AUDIT, "tables", "good_table.tex", "--json", cwd=self.dir)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+        self.assertEqual(json.loads(res_ok.stdout)["checks"]["tables"], [])
+
+        # Column specs with nested braces (`@{}`, `p{2cm}`) or a position argument are read whole.
+        self.write(
+            "nested_specs.tex",
+            r"""
+            \begin{tabular}{@{}l|cc@{}}
+            \toprule
+            Method & Acc $\uparrow$ & AP $\uparrow$ \\
+            \bottomrule
+            \end{tabular}
+
+            \begin{tabular}[t]{l|c}
+            \hline
+            Method & Acc $\uparrow$ \\
+            \hline
+            \end{tabular}
+
+            \begin{tabular}{lp{2cm}|c}
+            \toprule
+            Method & Note & Acc $\uparrow$ \\
+            \bottomrule
+            \end{tabular}
+            """,
+        )
+        res_nested = run(AUDIT, "tables", "nested_specs.tex", "--json", cwd=self.dir)
+        self.assertEqual(res_nested.returncode, 0, res_nested.stderr)
+        nested = json.loads(res_nested.stdout)["checks"]["tables"]
+        self.assertEqual(
+            sorted((i["location"], i["message"].split("]")[0] + "]") for i in nested),
+            [
+                ("nested_specs.tex:1", "[TABLE-VRULE]"),
+                ("nested_specs.tex:13", "[TABLE-VRULE]"),
+                ("nested_specs.tex:7", "[TABLE-HLINE]"),
+                ("nested_specs.tex:7", "[TABLE-VRULE]"),
+            ],
+        )
+
+        # Baseline / w/o A / w/o B / Ours is already worth a \checkmark matrix.
+        self.write(
+            "two_wo_rows.tex",
+            r"""
+            \begin{tabular}{lc}
+            \toprule
+            Method & Acc $\uparrow$ \\
+            \midrule
+            Baseline & 80.4 \\
+            w/o gate & 82.1 \\
+            w/o temporal loss & 82.9 \\
+            Ours & \textbf{84.2} \\
+            \bottomrule
+            \end{tabular}
+            """,
+        )
+        res_wo = run(AUDIT, "tables", "two_wo_rows.tex", "--json", cwd=self.dir)
+        self.assertEqual(res_wo.returncode, 0, res_wo.stderr)
+        wo_items = json.loads(res_wo.stdout)["checks"]["tables"]
+        self.assertEqual([i["message"].split("]")[0] + "]" for i in wo_items], ["[TABLE-ABLATION-VERBOSE]"], wo_items)
+
+        # Real-world LaTeX: row spacing after `\\`, nested decorations in a cell, and nested braces in a caption.
+        self.write(
+            "edge_cases.tex",
+            r"""
+            \begin{tabular}{lc}
+            \toprule
+            Method & Acc $\uparrow$ \\[2pt]
+            Baseline & 80.4 \\[2pt]
+            w/o Module A & 82.1 \\*[1pt]
+            w/o Module B & 82.9 \\ [2pt]
+            Ours & \textbf{84.2} \\
+            \bottomrule
+            \end{tabular}
+
+            \begin{tabular}{lc}
+            \toprule
+            Method & Acc $\uparrow$ \\
+            \midrule
+            A & 84.1 \\
+            B & 85.0 \\
+            Ours & \textbf{89.123 \textcolor{teal}{(+4.5)}} \\
+            \bottomrule
+            \end{tabular}
+
+            \begin{table}[t]
+            \caption{\textbf{Ablation on $\text{AUC}_{\text{frame}}$.}}
+            \begin{tabular}{lc}
+            \toprule
+            Method & AUC $\uparrow$ \\
+            \midrule
+            A & \textbf{84.1} \\
+            \bottomrule
+            \end{tabular}
+            \end{table}
+            """,
+        )
+        res_edge = run(AUDIT, "tables", "edge_cases.tex", "--json", cwd=self.dir)
+        self.assertEqual(res_edge.returncode, 0, res_edge.stderr)
+        edge = sorted((i["location"], i["message"].split("]")[0] + "]") for i in json.loads(res_edge.stdout)["checks"]["tables"])
+        self.assertEqual(
+            edge,
+            [
+                ("edge_cases.tex:1", "[TABLE-ABLATION-VERBOSE]"),
+                ("edge_cases.tex:11", "[TABLE-PRECISION]"),
+                ("edge_cases.tex:11", "[TABLE-PRECISION]"),
+                ("edge_cases.tex:21", "[TABLE-WEAK-CAPTION]"),
+            ],
+        )
+
+
+    def test_pack_context_method_and_ablation_briefs_carry_writing_rules(self) -> None:
+        self.write(
+            ".paper-stack/outline.md",
+            """
+            # Outline
+            lock_version: 1
+            status: draft
+            hash: -
+
+            ## Sections
+            | Section | Max zoom | Negative constraints |
+            |---|---|---|
+            | Our Approach | L4 | - |
+            | Ablation Study | L4 | - |
+
+            ## Paragraphs: Our Approach
+            | ID | Role | Topic sentence | Bridge | Given | New | Claims and evidence | Ends with | Next |
+            |---|---|---|---|---|---|---|---|---|
+            | P-m-1 | Component | The gate weighs each frame by its motion. | - | - | Gate | - | Gate | - |
+
+            ## Paragraphs: Ablation Study
+            | ID | Role | Topic sentence | Bridge | Given | New | Claims and evidence | Ends with | Next |
+            |---|---|---|---|---|---|---|---|---|
+            | P-a-1 | Result | Removing the gate hurts night scenes most. | - | Gate | Drop | - | Drop | - |
+            """,
+        )
+        # "Our Approach" is a Method section: its brief carries the Method rules.
+        method = run(AUDIT, "pack-context", "--section", "Our Approach", "--allow-unconfirmed", cwd=self.dir)
+        self.assertEqual(method.returncode, 0, method.stderr)
+        self.assertIn("1-3 core novel mechanisms", method.stdout)
+        self.assertIn("standard off-the-shelf operations", method.stdout)
+        ablation = run(AUDIT, "pack-context", "--section", "Ablation Study", "--allow-unconfirmed", cwd=self.dir)
+        self.assertEqual(ablation.returncode, 0, ablation.stderr)
+        self.assertIn("'So what?'", ablation.stdout)
+        self.assertIn("1-decimal precision", ablation.stdout)
+
+    def test_abstract_and_intro_funnel_scaffolding(self) -> None:
+        # 1. Abrupt Abstract opening with "We propose..." and only 2 sentences
+        self.write(
+            "abrupt_abs.tex",
+            "We propose a new framework called FooNet for video understanding. It reaches 89.1\\% accuracy on Benchmark-X.\n",
+        )
+        res = run(AUDIT, "leakage", "abrupt_abs.tex", "--section", "Abstract", "--json", cwd=self.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        msgs = "\n".join(i["message"] for i in json.loads(res.stdout)["checks"]["leakage"])
+        self.assertIn("[ABST-NO-GROUNDING]", msgs)
+        self.assertIn("[ABST-TOO-ABRUPT]", msgs)
+
+        # 2. Well-grounded 5-beat Abstract passes cleanly
+        self.write(
+            "good_abs.tex",
+            (
+                "Detecting rare anomalies in untrimmed surveillance streams is critical for urban safety. "
+                "Existing weakly supervised detectors rely on clip-level multiple instance learning. "
+                "However, because short anomaly bursts are diluted by long normal segments, these models miss subtle events. "
+                "We address this bottleneck by aligning temporal context before scoring candidate windows. "
+                "Across two public benchmarks, our conceptual framework raises frame-level AUC by 3.4 points over strong baselines.\n"
+            ),
+        )
+        res_ok = run(AUDIT, "leakage", "good_abs.tex", "--section", "Abstract", "--json", cwd=self.dir)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+        self.assertEqual(json.loads(res_ok.stdout)["checks"]["leakage"], [])
+
+        # 3. Introduction outline with only 2 paragraphs triggers [SKELETON-INTRO-JUMP] warning
+        self.write(
+            ".paper-stack/outline.md",
+            """
+            # Outline
+            lock_version: 1
+            status: draft
+            hash: -
+
+            ## Sections
+            | Section | Max zoom | Negative constraints |
+            |---|---|---|
+            | Introduction | L3 | No equations |
+
+            ## Paragraphs: Introduction
+            | ID | Role | Topic sentence | Bridge | Given | New | Claims and evidence | Ends with | Next |
+            |---|---|---|---|---|---|---|---|---|
+            | P-intro-1 | Topic | Task X is important. | Jump to our method. | - | Topic | - | Topic | P-intro-2 |
+            | P-intro-2 | Method | We propose FooNet. | - | Topic | FooNet | - | FooNet | - |
+            """,
+        )
+        lint = run(AUDIT, "lint-state", "--json", cwd=self.dir)
+        l_msgs = "\n".join(i["message"] for i in json.loads(lint.stdout)["sections"]["lint-state"])
+        self.assertIn("[SKELETON-INTRO-JUMP]", l_msgs)
 
 
 if __name__ == "__main__":

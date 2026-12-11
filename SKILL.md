@@ -61,7 +61,7 @@ Utility modes available at any point: `status` (current state capsule), `help` (
 
 When the user names no mode, infer it and say which one you chose. When a request spans several modes, run them in pipeline order and stop at the gate.
 
-At the start of every mode, read `.paper-stack/project.md` and `.paper-stack/lessons.md` when they exist. Then read only the files the chosen workflow names. Paths are relative to this file's folder. `references/state-files.md` defines every work file, `references/section-contracts.md` defines per-section context isolation, zoom ceilings (`L1`–`L4`), and negative constraints, `references/worker.md` is the shared contract for delegated workers, and `references/hosts.md` maps subagents, models, questions, phase tracking, transcripts and scripts across Claude Code, Codex, Cursor, Antigravity and other hosts.
+At the start of every mode, read `.paper-stack/project.md` and `.paper-stack/lessons.md` when they exist. Then read only the files the chosen workflow names. Paths are relative to this file's folder. `references/state-files.md` defines every work file, `references/section-contracts.md` defines per-section context isolation, zoom ceilings (`L1`–`L4`), and negative constraints, `references/table-and-figure-patterns.md` defines top-venue LaTeX table craftsmanship (`booktabs`, `\checkmark` ablation matrices) and figure visual grammar, `references/worker.md` is the shared contract for delegated workers, and `references/hosts.md` maps subagents, models, questions, phase tracking, transcripts and scripts across Claude Code, Codex, Cursor, Antigravity and other hosts.
 
 Examples:
 

@@ -2,7 +2,7 @@
 
 Edit existing prose so that a reviewer understands it on the first read, without changing what it claims.
 
-The rules have stable IDs, U1 to U15, which `scripts/paper_audit.py flags`, `review` and `reflect` cite. When a rule is retired, its ID is never reused.
+The rules have stable IDs, U1 to U17, which `scripts/paper_audit.py flags`, `review` and `reflect` cite. When a rule is retired, its ID is never reused.
 
 Read first: `principles/academic-writing.md`, and `references/rewrite-examples.md` for worked examples. A lock is not required.
 
@@ -36,6 +36,8 @@ Read first: `principles/academic-writing.md`, and `references/rewrite-examples.m
 | U13 | An unclear reference: "this", "it" or "which" pointing at a whole clause, or a long noun stack | The referent is a single noun just before | Name the noun, and unpack the stack with prepositions |
 | U14 | Signposting filler ("In this section, we will describe") | A thesis chapter overview, or a section where the reader would otherwise get lost | Start with the content |
 | U15 | A design intent or an explanation written as an observed fact: a mechanism verb ("corrects", "resolves", "enables", "because", "by doing X") for an effect that was measured only as a score, or a comparison without its comparator or setting ("outperforms", "improves") | An analysis or an intervention in the paper isolates the mechanism, and the comparator and the setting are in the sentence or the one before | Write what was changed and what was measured, against what and where; put the explanation in its own marked sentence ("We suspect ..."). The rewrite usually narrows the claim, so apply it only as the claim's Allowed wording in `claims.md`. Otherwise propose it and report it as L1 |
+| U16 | Boilerplate equation bloat in Method: numbered display equations defining standard off-the-shelf operations (`LayerNorm`, `MLP`, `Softmax`, standard `CrossEntropy`/`MSE`, linear projections) that bury the 1–3 core novel equations | The equation introduces a novel formulation, custom weighting, or non-standard constraint central to the contribution | Demote standard operations to crisp prose or inline notation; keep numbered display equations strictly for the core novel mechanism |
+| U17 | Results/Ablation number dump without "So what?": reciting 5+ raw decimals from a table in one sentence, reporting a percentage, a point delta, or a 0–100 score with 2+ decimal places in prose, or listing scores with no interpretation of what they mean ("outperforms" alone is not one) | Never in main narrative prose (exact full-precision values belong in the table) | Lead with the question/claim, cite key deltas (`+2.4 AP`, `halves error`) at 1-decimal precision, and close with what hypothesis the result confirms, narrows, or refutes |
 
 ## Output
 

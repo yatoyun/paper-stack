@@ -1,4 +1,4 @@
-# Paper Stack v0.3.0
+# Paper Stack v0.4.0
 
 コンピュータビジョン・機械学習の論文と修士論文の品質を上げるための Skill です。Claude Code・Codex・Cursor・Antigravity などで、同じ1つのフォルダを使います。AI に論文を自動で書かせるのではなく、主張と根拠の対応、ストーリー、論理骨格（Logic Skeleton）、コンテキスト遮断付き執筆、別コンテキストでの逆アウトライン監査、図版設計、英文推敲を別々の工程で設計・批判・検証します。研究者がストーリーを承認するまで、本文は書きません。プロンプトのお願いに頼らず、ハッシュゲート・コンテキストパッカー・静的チェッカーで構造品質を強制するため、使うモデルが変わっても品質が崩れにくい設計です。
 
@@ -26,6 +26,11 @@ pstack（cursor/plugins、MIT）の「設計・生成・批判・検証・改善
 1. **本文前の論理骨格（Logic Skeleton）ロック（`outline` + `gate` + `lint-state`）**: いきなり本文を書かず、全セクションで「1段落＝1トピックセンテンス」と「段落間の接続ロジック（Bridge）」、さらにセクション別の抽象度上限（`Max zoom`: `L1`–`L4`）と禁止事項（`Negative constraints`）を確定・ハッシュロックします。`lint-state` と `gate` が空欄や参照切れ、Abstract/Intro/Related Work への `L4` 指定を静的に拒否します。
 2. **コンテキスト遮断による Method 漏れ防止（`pack-context` + フレッシュワーカー）**: `paper_audit.py pack-context --section <Section>` で対象セクションに許可された情報だけを切り出したパケットを生成し、Abstract / Introduction / Related Work は Method メモや生ログを見ないフレッシュなサブエージェント（Codex では `fork_turns="none"`）で執筆します。
 3. **段落間 Given-New 連結と別コンテキスト逆アウトライン監査（`flow` + `leakage` + `reverse-outline`）**: 各段落の第1文が前段落末尾の概念を引き継ぐことを強制し、生成とは別コンテキストの監査員が（著者メモを見ずに）①段落1文要約と論理飛躍、②Method 漏れ（L4）、③Related Work の論文羅列（`A did X. B did Y.`）を機械的に抽出します。
+4. **Method 数式過多・Results 数値羅列・見づらい表と図の構造対策（v0.4.0：`tables` + `leakage` 拡張 + `references/table-and-figure-patterns.md`）**:
+   - **Method のコア数式限定**: 番号付きディスプレイ数式は論文の核心メカニズム（1〜3本）だけに絞り、`LayerNorm` / `MLP` / `Softmax` / 標準損失などの定型処理を数式で膨らませる AI 癖を `paper_audit.py leakage --section Method` で静的検出します。
+   - **Results / Ablation の「だから？」（Takeaway）強制**: 正確な数値は表に任せ、本文では差分（`+2.4 AP` 等）と仮説検証の結論を語る方針へ刷新し、1文5数値以上の数値ダンプ・小数2桁以上の百分率やスコア・解釈なしのスコア羅列を `leakage --section Results` で静的検出します。
+   - **トップ会議品質の表と図の設計パターン**: 縦線なし `booktabs`、`\checkmark` 構成マトリクス型 Ablation 表、デフォルト行のグレー網掛け（MAE 流）、`↑`/`↓` 矢印、太字ハイライト、Takeaway 先出しキャプションを `references/table-and-figure-patterns.md` にまとめ、そのうち縦線・`\hline`・矢印・太字・小数桁・冗長な `w/o ...` 行・短すぎるキャプションを `paper_audit.py tables` で静的検査します。`figure` モードには新規差分だけ強調するアーキテクチャ図・ConvNeXt 型ロードマップ図・直接ラベル Pareto 図・拡大クロップ付き定性比較図を組み込みました。
+   - **Abstract / Introduction の丁寧な5段階ファネル（非専門読者向けオンボーディング）**: 「L4 を書かない」ことと「説明を端折って展開が飛ぶ」ことを明確に分離し、①トピックと現実的重要性 → ②既存パラダイムの前提 → ③具体的な失敗と原理的原因 → ④核心的着眼点（Insight）→ ⑤提案の概念設計と成果、の5段階を丁寧に辿る契約へ強化しました。2〜3段落で飛びがちな Introduction 骨格（`[SKELETON-INTRO-JUMP]`）や、第1文からいきなり `We propose...` で始まる Abstract（`[ABST-NO-GROUNDING]` / `[ABST-TOO-ABRUPT]`）を静的警告します。
 
 どの段階からでも使える補助モード：`status`（現在状態の1画面要約）、`help`（使い方と次プロンプト案内）、`setup`（ロール別モデルと推論予算の設定）、`exemplars`（手本論文からの構造抽出）。
 
@@ -38,7 +43,7 @@ pstack（cursor/plugins、MIT）の「設計・生成・批判・検証・改善
 | write | `pack-context` でコンテキスト遮断したパケットとフレッシュワーカーを使い、確定骨格・段落間 Given-New・Zoom 上限を守って本文を書く。根拠の無い数値や引用は書かず、`[CITE: …]` などの印を残す。執筆直後に `leakage` / `flow` / `terms` を静的実行する |
 | reverse-outline | 生成とは別コンテキストの監査員が原稿のみから①段落1文要約と論理飛躍、②Abstract/Intro/Related Work への L4 Method 漏れ、③Related Work の羅列を抽出し、`outline.md` との骨格ドリフトを照合する |
 | figure | CVPR / ICLR / NeurIPS / ICCV / ECCV 級の図を目指し、文字を削って視覚だけで伝わる**構造の異なる10案**（デフォルト）を生成して研究者が選ぶ。定量プロットは結果ファイルからコードで描画し、実結果画像の捏造を禁じる |
-| unslop | 意味を変えずに英文を直す。過剰主張、AI 特有の言い回し（抽象メタファー名詞や `serves as` 等を含む）、用語の揺れ、設計の意図を結果のように書いた文など15の規則（U1〜U15）を文脈で判断する |
+| unslop | 意味を変えずに英文を直す。過剰主張、AI 特有の言い回し（抽象メタファー名詞や `serves as` 等を含む）、用語の揺れ、設計の意図を結果のように書いた文など17の規則（U1〜U17）を文脈で判断する |
 | verify | 本文・表・図の数値・主張・引用を結果ファイルと .bib に照らし、状態整合（`lint-state`）や改訂時の波及範囲（blast radius）まで検証する |
 | review | 作業ファイルを見ない「初見の査読者」が NeurIPS 4軸（Quality / Clarity / Significance / Originality）と要約一致テストで全体を評価する。その要約がロックの中心的主張と食い違えば、ストーリーが伝わっていないと判断する |
 | reflect | 研究者の修正・指導教員のコメント・現ワークスペースのトランスクリプトから、2回起きた誤りを構造・スクリプト・評価ケース・文章の順に上位の仕組みで防ぎ、機械化できた古い文章ルールは削除する |
@@ -99,7 +104,16 @@ $paper-stack review
 $paper-stack exemplars papers/ の論文から構造の特徴を抜き出して
 ```
 
-実験がほぼ終わっている研究では、architect → arena → interrogate でストーリーを固め、承認してから outline → write で本文を書きます。書いたら reverse-outline → unslop → verify → review で確かめ、修正が落ち着いたら reflect で教訓を残します。既にある下書きを点検するだけなら、reverse-outline、verify、review から始めます。
+### 状況別の最短ワークフロー
+
+- **すでにドラフトがあり、論理展開や読みやすさを立て直したい場合**:
+  1. `reverse-outline`（＋ `paper_audit.py leakage` / `flow` / `tables`）で因果の飛躍・Method 漏れ・数式過多・数値羅列・表の崩れを抽出（ロック不要）
+  2. `architect` → `arena` → `interrogate` で主張と根拠を棚卸しし、`story-lock.md` を承認
+  3. `outline`（Logic Skeleton 確定）→ `write`（`pack-context` で遮断執筆）→ `unslop`（U1〜U17）→ `verify` → `review`
+- **まだ素材（実験結果・メモ）の段階から論文を組み上げる場合**:
+  1. `architect` → `arena` → `interrogate` → `story-lock.md` 承認
+  2. `outline` → `write` / `figure` → `reverse-outline` → `unslop` → `verify` → `review` → `reflect`
+- **途中で迷ったとき・セッション再開時**: `status`（1画面で現在地と次コマンド確認）または `help`。
 
 ロックやアウトラインを承認する時は、「v2 で確定」「Approve v2」のように版を指定して文章で答えてください。アウトラインは、元にしたロックの版で「v2 のアウトラインで確定」のように答えます。版の入っていない返事はゲートが受け付けません。エージェントには承認を選択肢ではなく文章で聞くように指示しています。
 
@@ -145,6 +159,8 @@ python3 -I -B "$SKILL/scripts/paper_audit.py" pack-context --section Introductio
 python3 -I -B "$SKILL/scripts/paper_audit.py" leakage sections/intro.tex --section Introduction
 # 段落間 Given-New 断絶・壁段落・ダッシュ過多を静的検出
 python3 -I -B "$SKILL/scripts/paper_audit.py" flow sections/intro.tex
+# LaTeX 表の品質検査（縦線・\hline・矢印・太字・小数桁統一・\checkmark Ablation 形式・キャプション）
+python3 -I -B "$SKILL/scripts/paper_audit.py" tables sections/experiments.tex
 # 試行ごとの結果表から、条件ごとの件数・平均・標準偏差と、同じ seed での差を出す
 python3 -I -B "$SKILL/scripts/paper_audit.py" aggregates results/main.csv --by noise_rate --measure accuracy --compare method
 # .paper-stack/ の構造整合チェック・状態要約・LaTeX 数値マクロ生成
@@ -167,8 +183,9 @@ python3 -I -B "$SKILL/scripts/blind_pair.py" audit-transcript session.jsonl --ex
 | `placeholders` | 残っている `[CITE: …]` `[EVIDENCE: …]` `[NUMBER: …]` `\todo` など |
 | `flags` | unslop の規則（U2, U3, U4, U7, U8, U9, U10, U11, U14）に当たりそうな文の候補 |
 | `gate` | ストーリーロックの承認の記録・版・ハッシュと、アウトラインの確認の記録・版・ハッシュを確かめる。`--section` を付けると、その節がロックの範囲とアウトラインにあるかと、その節の論理骨格（`Topic sentence` / `Bridge` / `Next` / `Max zoom <= L3`）も確かめる。通らなければ終了コード1 |
-| `pack-context` | 対象セクションに許可された情報（その節の outline 行、`Max zoom`、`Negative constraints`、ロックの中心的主張と用語表、引用している `claims.md` / `evidence.md` の行）だけを抜き出したコンテキスト遮断パケットを作る。Abstract / Introduction / Related Work では `evidence.md` の Source 列のパスを伏せる |
-| `leakage` | Abstract / Intro / Related Work への数式・損失関数・ハイパーパラメータ漏れ（L4）、Related Work の論文羅列、Conclusion / Discussion の弱い future work の締め、短縮形・感嘆符・引用主語などのフォーマリティ違反。Abstract と Introduction のディスプレイ数式はエラー、それ以外は警告として出す |
+| `pack-context` | 対象セクションに許可された情報（その節の outline 行、`Max zoom`、`Negative constraints`、ロックの中心的主張と用語表、引用している `claims.md` / `evidence.md` の行）だけを抜き出したコンテキスト遮断パケットを作る。デフォルトで `gate` を強制（確認用バイパスは `--allow-unconfirmed`）し、`--out` による `.paper-stack/` 保護ファイルやシンボリックリンクの上書きを拒否する。Abstract / Intro / Related Work では `evidence.md` の Source パスを伏せる |
+| `leakage` | Abstract / Intro / Related Work への数式・損失関数・ハイパーパラメータ漏れ（L4）、Related Work の論文羅列、Conclusion / Discussion の弱い future work の締め、短縮形・感嘆符・引用主語などのフォーマリティ違反（Abstract と Introduction のディスプレイ数式はエラー、それ以外は警告）。加えて `--section Abstract` では `We propose...` で始まる第1文と4文未満の短さ、`--section Method` では定型処理の数式化と数式密度過多、`--section Results` / `Ablation` では1文5数値以上の数値ダンプ（モデル名の数字や "Table 2" は数えない）・本文で小数2桁以上の百分率・0〜100 のスコア（0.93 AUC や 32.45 dB は対象外）・解釈のない数値段落を検出する。節の名前は `pack-context` と同じ規則で判定し、`Method Overview` や `Our Approach` は Method、`Ablation Study` や `Results and Discussion` は Results として扱う。表・図の中と、`\subsection{Experimental Setup}` や `\paragraph{Setup.}` など設定の見出しの下の段落は、数値ダンプと解釈の検査から外す |
+| `tables` | LaTeX 表の `booktabs` 準拠（縦線・`\hline` 禁止）、指標の `↑`/`↓` 矢印、太字ハイライト、列内の小数桁統一、冗長な `w/o ...` 行を `\checkmark` マトリクスへ促す検査、Takeaway 不足キャプションを静的検出する |
 | `flow` | 段落境界の Given-New 断絶候補（前段落末尾と概念重複ゼロ＋空虚な接続副詞開始）、220語を超える壁段落、ダッシュの使いすぎ |
 | `hash` | 提案する時に書き込むハッシュ。ロックは本文、`claims.md`、`evidence.md`、`evidence.md` の Source 列がパスを挙げたファイルが対象。最新の interrogate の範囲を超えるロックと、Source 列のパスがファイルでない時や `story-lock.md`・`outline.md` を挙げた時は出さない。アウトラインは本文と、作成元のロックのハッシュが対象 |
 | `aggregates` | 試行ごとの結果表（CSV・TSV）から、条件ごとの件数・平均・標本標準偏差と対応差の95% CI・符号検定 p を出す |
@@ -244,6 +261,6 @@ cd paper-stack
 python3 -I -B tests/test_scripts.py
 ```
 
-83件のユニットテスト（`paper_audit.py`、`blind_pair.py`、`log_decision.py`、およびスキル参照整合チェック）が成功することを確認しています。v0.2.0 の時点では、実装をわざと壊した143通りの版でも既存の主要テストを実行し、どの版もテストの失敗として検出されることを確かめました。v0.3.0 で加えた検査（論理骨格の検査、`pack-context`、`leakage`、`flow`）は、この確認をまだしていません。
+92件のユニットテスト（`paper_audit.py`、`blind_pair.py`、`log_decision.py`、およびスキル参照整合チェック）が成功することを確認しています。v0.2.0 の時点では、実装をわざと壊した143通りの版でも既存の主要テストを実行し、どの版もテストの失敗として検出されることを確かめました。v0.3.0 で加えた検査（論理骨格の検査、`pack-context`、`leakage`、`flow`）は、この確認をまだしていません。
 
 比較評価の手順、採点基準、2つの架空の研究データは `evals/` にあります。1つは誤りを仕込んだ下書きで、もう1つは事実を確かめたうえで構成と英文の問題だけを残した下書き（推敲を比べる課題 D 用）です。正解キーは、評価対象から読めないように Skill のフォルダの外に置き、このフォルダの中には置き場所を書いていません。架空の下書きに `paper_audit.py all` を実行し、正解キーで「スクリプトで検出できる」とした誤りがすべて出ることは確認しました。推敲用の下書きでは、58個の数値がすべて資料に見つかり、引用と未解決の印にも問題が無いことを確かめました。通常のプロンプトとの比較評価はまだ行っていません。

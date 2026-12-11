@@ -195,6 +195,23 @@ def skip_space(text: str, i: int) -> int:
     return i
 
 
+def braced_arg(text: str, i: int) -> tuple[int, str] | None:
+    """For a command name that ends at text[i], skip optional `[...]` arguments and read the
+    `{...}` argument as a balanced group: (index after it, its inner text), or None."""
+    i = skip_space(text, i)
+    while i < len(text) and text[i] == "[":
+        end = group_end(text, i)
+        if end == -1:
+            return None
+        i = skip_space(text, end)
+    if i >= len(text) or text[i] != "{":
+        return None
+    end = group_end(text, i)
+    if end == -1:
+        return None
+    return end, text[i + 1 : end - 1]
+
+
 def consume_args(text: str, i: int, braces: int | None, openers: str = "[{") -> int:
     """Consume optional [..] args and `braces` {..} args (None: all args)."""
     taken = 0
@@ -1932,18 +1949,32 @@ def lint_state(directory: Path) -> list[Item]:
 VALID_ZOOM_LEVELS = {"l1", "l2", "l3", "l4"}
 NO_L4_SECTIONS = {"abstract", "introduction", "intro", "related work", "related works"}
 
+RESULTS_ROLE = (
+    "Answer each thread's question with controlled comparisons, variance, and limiting results. Tables hold the exact numbers; "
+    "each paragraph opens with the question or the finding, gives the key delta at 1-decimal precision, and closes with the "
+    "'So what?': what the result confirms, narrows, or refutes."
+)
+RESULTS_FORBIDDEN = (
+    "Reciting table cells in prose (5+ numbers in one sentence, percentages or scores with 2+ decimal places); numeric paragraphs "
+    "without an interpretation; re-explaining Method internals (use at most a one-clause reminder pointing to the Method section)."
+)
 SECTION_CONTRACTS: dict[str, dict[str, object]] = {
     "abstract": {
         "max_zoom": "L3",
         "isolate": True,
-        "role": "Compress problem, prior-work limitation, core idea, and headline result into one self-contained arc.",
-        "forbidden": "Architecture details, internal module names, loss decompositions, hyperparameters, step-by-step pipelines.",
+        "role": "Walk a general CV/ML reader through the 5-beat funnel, about one sentence per beat (beats 2 and 3 may share one): "
+        "(1) topic & motivation -> (2) dominant paradigm -> (3) failure mode & root cause -> (4) key insight -> (5) conceptual approach & empirical payoff.",
+        "forbidden": "Opening with 'We propose/present ...' before the topic and the problem are grounded; architecture details, internal module names, "
+        "loss decompositions, hyperparameters, step-by-step pipelines, undefined acronyms.",
     },
     "introduction": {
         "max_zoom": "L3",
         "isolate": True,
-        "role": "Sell Why (observed problem and root cause) and What (insight, conceptual design, contributions, scope) along L1 -> L2 -> L3.",
-        "forbidden": "How (implementation steps), display equations/formulas, loss breakdowns, module internals, hyperparameters, pipeline walkthroughs.",
+        "role": "Onboard a non-specialist reader along L1 -> L2 -> L3 through the 5-beat funnel: (1) topic & real-world motivation, "
+        "(2) dominant paradigm, (3) failure mode & intuitive root cause, (4) key insight & why it fixes that cause, "
+        "(5) conceptual approach, contributions (max 3), and headline payoff.",
+        "forbidden": "Jumping from 'Task X is important' straight to 'We propose Y'; How (implementation steps), display equations/formulas, "
+        "loss breakdowns, module internals, hyperparameters, pipeline walkthroughs.",
     },
     "related work": {
         "max_zoom": "L3",
@@ -1954,20 +1985,29 @@ SECTION_CONTRACTS: dict[str, dict[str, object]] = {
     "method": {
         "max_zoom": "L4",
         "isolate": False,
-        "role": "Sole home for formalization, procedure, and design assumptions (pair text, equation, and figure for core concepts).",
-        "forbidden": "Repeating long motivational background from Introduction; stating untested design intent as an established mechanism.",
+        "role": "Sole home for formalization, procedure, and design assumptions. Give the intuition before the math, and reserve numbered "
+        "display equations for the 1-3 core novel mechanisms, each paired with its plain-language intuition and a figure pointer.",
+        "forbidden": "Numbered display equations for standard off-the-shelf operations (LayerNorm, MLP, Softmax, ReLU/GELU, linear projections, "
+        "standard cross-entropy/MSE): keep them in prose or inline notation; repeating long motivational background from Introduction; "
+        "stating untested design intent as an established mechanism.",
     },
     "experiments": {
         "max_zoom": "L4",
         "isolate": False,
-        "role": "Answer each thread's question with controlled comparisons, variance, and limiting results.",
-        "forbidden": "Re-explaining Method internals (use at most a one-clause reminder pointing to the Method section).",
+        "role": RESULTS_ROLE,
+        "forbidden": RESULTS_FORBIDDEN,
     },
     "results": {
         "max_zoom": "L4",
         "isolate": False,
-        "role": "Answer each thread's question with controlled comparisons, variance, and limiting results.",
-        "forbidden": "Re-explaining Method internals (use at most a one-clause reminder pointing to the Method section).",
+        "role": RESULTS_ROLE,
+        "forbidden": RESULTS_FORBIDDEN,
+    },
+    "ablation": {
+        "max_zoom": "L4",
+        "isolate": False,
+        "role": RESULTS_ROLE,
+        "forbidden": RESULTS_FORBIDDEN,
     },
     "discussion": {
         "max_zoom": "L3",
@@ -2000,13 +2040,40 @@ def normalize_section_key(name: str) -> str:
     return cleaned
 
 
-def section_contract_for(name: str) -> dict[str, object]:
+# Matched as substrings, so "Ablation Study", "Results and Discussion", "Our Approach" and "Method Overview" resolve too.
+RESULT_SECTION_WORDS = ("result", "experiment", "ablation", "evaluation")
+METHOD_SECTION_WORDS = ("method", "approach", "framework")
+_SETUP_TERM = (
+    r"(?:experimental\s+)?(?:setups?|settings?|implementation(?:\s+details)?|training(?:\s+details)?|datasets?|"
+    r"benchmarks?|metrics?|evaluation\s+(?:protocols?|metrics?|setups?|settings?)|baselines?|hyper-?parameters?)"
+)
+# "Experimental Setup", "Datasets and Evaluation Metrics", "Implementation Details", "Datasets \& Metrics".
+_SETUP_TERMS = rf"{_SETUP_TERM}(?:\s*(?:,|\\?&|\band\b)\s*{_SETUP_TERM})*"
+SETUP_TITLE_RE = re.compile(rf"\s*{_SETUP_TERMS}\s*\.?\s*", re.I)
+
+
+def section_contract_key(name: str) -> str | None:
+    """The SECTION_CONTRACTS key a section name resolves to, or None for setup-like and unknown sections.
+    `pack-context` and `leakage` both use it, so a section gets the same rules in its brief and its checks."""
     key = normalize_section_key(name)
     if key in SECTION_CONTRACTS:
-        return SECTION_CONTRACTS[key]
-    for k, v in SECTION_CONTRACTS.items():
+        return key
+    if SETUP_TITLE_RE.fullmatch(key):
+        return None
+    for k in SECTION_CONTRACTS:
         if k in key:
-            return v
+            return k
+    if any(word in key for word in RESULT_SECTION_WORDS):
+        return "results"
+    if any(word in key for word in METHOD_SECTION_WORDS):
+        return "method"
+    return None
+
+
+def section_contract_for(name: str) -> dict[str, object]:
+    key = section_contract_key(name)
+    if key is not None:
+        return SECTION_CONTRACTS[key]
     return {
         "max_zoom": "L4",
         "isolate": False,
@@ -2094,6 +2161,16 @@ def outline_skeleton_issues(outline_text: str, target_section: str | None = None
         in_scope = target_section is None or same_name(sec_label, target_section)
         if not rows:
             continue
+        if in_scope and normalize_section_key(sec_label) == "introduction" and len(rows) < 4:
+            first_line = rows[0][1]
+            items.append(
+                Item(
+                    "lint-state",
+                    "warning",
+                    f"outline.md:{first_line}",
+                    f"[SKELETON-INTRO-JUMP] `## Paragraphs: {sec_label}` has only {len(rows)} paragraph(s): walk a non-specialist through the 5-beat funnel (Topic & motivation -> Dominant paradigm -> Failure mode & root cause -> Key insight -> Approach & payoff)",
+                )
+            )
         headers = set(rows[0][0].keys())
         has_topic = "topic sentence" in headers
         has_bridge = "bridge" in headers
@@ -2424,9 +2501,99 @@ WEAK_FUTURE_RE = re.compile(
     re.I,
 )
 
+DISPLAY_MATH_BLOCK_RE = re.compile(
+    r"\\begin\{(equation|align|eqnarray|gather|multline)\*?\}(.*?)\\end\{\1\*?\}|\\\[(.*?)\\\]|\$\$(.*?)\$\$",
+    re.S,
+)
+BOILERPLATE_OP_RE = re.compile(
+    r"\b(?:LayerNorm|BatchNorm|GroupNorm|RMSNorm|LN|BN|Softmax|softmax|ReLU|GELU|SiLU|Sigmoid|MLP|FFN|"
+    r"Linear|FC|Concat|Dropout|AvgPool|MaxPool|Conv\d*D?|CE|CrossEntropy|MSE)\b",
+)
+# (?![A-Za-z]) rather than \b: `\sum_{i}` and `\max_k` are followed by `_`, which \b treats as a word character.
+NOVEL_MATH_CUE_RE = re.compile(
+    r"\\(?:sum|prod|int|arg\s*min|arg\s*max|min|max|inf|sup|mathbb|mathcal|partial|nabla|forall|exists|propto|odot|otimes)(?![A-Za-z])",
+)
+# Prose values with more decimals than the 1 the principle allows: percentages and points at any scale, and
+# 0-100 scores followed by a metric name. 0.93 AUC and 32.45 dB keep their usual two decimals.
+PROSE_OVERPREC_RE = re.compile(
+    r"(?<![\w.])(?:\d+\.(?P<pct>\d{2,})\s*(?:\\?%|percent\b|pp\b|points?\b)"
+    r"|\d{2,3}\.(?P<score>\d{2,})\s*(?:mAP|AP(?:50|75|[SML])?|mIoU|IoU|AUC|F1|acc(?:uracy)?|top-?[15])\b)",
+    re.I,
+)
+# Interpretation, not comparison: "outperforms", "improves" or "while" restate a result without saying what it means.
+TAKEAWAY_CUE_RE = re.compile(
+    r"\b(?:suggest\w*|confirm\w*|indicat\w*|reveal\w*|impl(?:y|ies|ied)|means?\s+that|because|due\s+to|"
+    r"attribut\w*|explain\w*|consistent\s+with|therefore|thus|hence|trade[- ]?off|bottleneck|essential|"
+    r"critical|crucial|insufficient|redundant|negligible|complementary|saturat\w*)\b",
+    re.I,
+)
+ABST_PROPOSE_FIRST_RE = re.compile(
+    r"^\s*(?:in this (?:paper|work|study),?\s+)?we\s+(?:propose|present|introduce|develop|design|build)\b",
+    re.I,
+)
+
 
 def line_at(text: str, pos: int) -> int:
     return text.count("\n", 0, pos) + 1
+
+
+def reported_numbers(prose: str, start: int, end: int) -> int:
+    """How many reported values prose[start:end] holds. Like `numbers`, this skips digits that are
+    part of a name (ResNet-50, ViT-B/16) and labels such as "Table 2"."""
+    return sum(
+        1
+        for m in NUM_RE.finditer(prose, start, end)
+        if not LABEL_CONTEXT_RE.search(prose[max(0, m.start("num") - 16) : m.start("num")])
+    )
+
+
+FLOAT_ENV_RE = re.compile(r"\\begin\{(table|figure)(\*?)\}.*?\\end\{\1\2\}", re.S)
+# A run-in heading such as `\paragraph{Setup.}`, `\textbf{Implementation details:}` or `Datasets.`; a sentence
+# that merely starts with "Training ..." is still results prose.
+SETUP_PARA_RE = re.compile(rf"^\s*(?:\\(?:paragraph\*?|textbf|textit|emph)\{{\s*)?{_SETUP_TERMS}\s*[.:}}]", re.I)
+HEADING_CMD_RE = re.compile(r"\\(?P<sub>(?:sub)*)section\*?(?![A-Za-z])")
+
+
+def setup_spans(raw: str) -> list[tuple[int, int]]:
+    """Text under a setup-like heading (`\\subsection{Experimental Setup}`, `\\subsubsection{Implementation
+    Details}`), from the heading to the next heading of the same or a higher level."""
+    heads = []
+    for m in HEADING_CMD_RE.finditer(raw):
+        arg = braced_arg(raw, m.end())
+        if arg is not None:
+            title = re.sub(r"\\label\{[^{}]*\}", " ", arg[1])
+            heads.append((m.start(), arg[0], len(m.group("sub")) // 3, title))
+    spans = []
+    for k, (_, head_end, level, title) in enumerate(heads):
+        if SETUP_TITLE_RE.fullmatch(title):
+            stop = next((start for start, _, lvl, _ in heads[k + 1 :] if lvl <= level), len(raw))
+            spans.append((head_end, stop))
+    return spans
+TABULAR_BEGIN_RE = re.compile(r"\\begin\{(tabular\*?|tabularx|tabulary|longtable)\}")
+
+
+def tabular_blocks(text: str) -> list[tuple[int, int, str, str]]:
+    """(start, end, column spec, body) of each tabular-like environment. Arguments are read as
+    balanced groups, so `[t]{l|c}`, `{@{}l|cc@{}}` and `{lp{2cm}|c}` keep their full column spec."""
+    blocks = []
+    for m in TABULAR_BEGIN_RE.finditer(text):
+        env = m.group(1)
+        i, args = m.end(), []
+        while len(args) < ENV_ARGS[env]:
+            j = skip_space(text, i)
+            if j >= len(text) or text[j] not in "[{":
+                break
+            end = group_end(text, j)
+            if end == -1:
+                break
+            if text[j] == "{":
+                args.append(text[j + 1 : end - 1])
+            i = end
+        close = text.find(f"\\end{{{env}}}", i)
+        if len(args) < ENV_ARGS[env] or close == -1:
+            continue
+        blocks.append((m.start(), close + len(env) + 6, args[-1], text[i:close]))
+    return blocks
 
 
 def check_leakage(docs: list[Doc], section: str) -> list[Item]:
@@ -2436,8 +2603,44 @@ def check_leakage(docs: list[Doc], section: str) -> list[Item]:
     is_no_l4 = sec_key in NO_L4_SECTIONS
     is_rw = sec_key == "related work"
     is_concl = sec_key in ("conclusion", "discussion")
+    contract_key = section_contract_key(section)
+    is_method = contract_key == "method"
+    is_result = contract_key in ("experiments", "results", "ablation")
 
     for doc in docs:
+        # Captions and cells are not results prose: `tables` checks them.
+        table_spans = (
+            [(s, e) for s, e, _, _ in tabular_blocks(doc.raw)] + [m.span() for m in FLOAT_ENV_RE.finditer(doc.raw)]
+            if is_result
+            else []
+        )
+        setup_ranges = setup_spans(doc.raw) if is_result else []
+        if sec_key == "abstract":
+            ab_sents = split_sentences(doc.prose, 0, len(doc.prose))
+            if ab_sents:
+                first_ab = doc.prose[ab_sents[0][0] : ab_sents[0][1]].strip()
+                if ABST_PROPOSE_FIRST_RE.search(first_ab):
+                    ln = line_at(doc.raw, ab_sents[0][0])
+                    items.append(
+                        Item(
+                            "leakage",
+                            "warning",
+                            f"{doc.name}:{ln}",
+                            "[ABST-NO-GROUNDING] Abstract opens directly with `We propose/present...`: ground the topic, real-world motivation, and root-cause gap first so non-specialists can follow",
+                            excerpt(doc.raw, ab_sents[0][0], min(ab_sents[0][1], ab_sents[0][0] + 90)),
+                        )
+                    )
+                if len(ab_sents) < 4:
+                    ln = line_at(doc.raw, ab_sents[0][0])
+                    items.append(
+                        Item(
+                            "leakage",
+                            "info",
+                            f"{doc.name}:{ln}",
+                            f"[ABST-TOO-ABRUPT] Abstract has only {len(ab_sents)} sentence(s): walk through the 5-beat funnel (Topic & motivation -> Dominant paradigm -> Failure mode & root cause -> Key insight -> Approach & payoff)",
+                        )
+                    )
+
         if is_no_l4:
             for m in DISPLAY_MATH_RE.finditer(doc.raw):
                 ln = line_at(doc.raw, m.start())
@@ -2540,6 +2743,80 @@ def check_leakage(docs: list[Doc], section: str) -> list[Item]:
                             excerpt(doc.raw, p_start + m_fw.start(), p_start + m_fw.end()),
                         )
                     )
+
+            if is_result and not any(s <= p_start < e for s, e in table_spans):
+                prose_para = doc.prose[p_start:p_end]
+                # Setup, dataset and implementation paragraphs list settings, not results to interpret:
+                # a run-in `\paragraph{Setup.}`, or any paragraph under `\subsection{Experimental Setup}`.
+                is_setup = bool(SETUP_PARA_RE.match(raw_para)) or any(s <= p_end - 1 < e for s, e in setup_ranges)
+                for s_start, s_end in split_sentences(doc.prose, p_start, p_end):
+                    n_nums = reported_numbers(doc.prose, s_start, s_end)
+                    if n_nums >= 5 and not is_setup:
+                        ln = line_at(doc.raw, s_start)
+                        items.append(
+                            Item(
+                                "leakage",
+                                "warning",
+                                f"{doc.name}:{ln}",
+                                f"[RESULT-NUM-DUMP] Sentence recites {n_nums} numbers in prose: keep exact values in the table and highlight key deltas/trends instead",
+                                excerpt(doc.raw, s_start, min(s_end, s_start + 90)),
+                            )
+                        )
+                for m_op in PROSE_OVERPREC_RE.finditer(raw_para):
+                    pos = p_start + m_op.start()
+                    ln = line_at(doc.raw, pos)
+                    places = len(m_op.group("pct") or m_op.group("score"))
+                    items.append(
+                        Item(
+                            "leakage",
+                            "warning",
+                            f"{doc.name}:{ln}",
+                            f"[RESULT-OVERPRECISION] `{m_op.group(0).strip()}` uses {places} decimal places in prose: give 1 decimal in narrative prose and keep exact precision in tables",
+                            excerpt(doc.raw, pos, p_start + m_op.end()),
+                        )
+                    )
+                if not is_setup and reported_numbers(doc.prose, p_start, p_end) >= 4 and not TAKEAWAY_CUE_RE.search(prose_para):
+                    ln = line_at(doc.raw, p_start)
+                    items.append(
+                        Item(
+                            "leakage",
+                            "info",
+                            f"{doc.name}:{ln}",
+                            "[RESULT-NO-TAKEAWAY] Numeric Results/Ablation paragraph reports scores without an interpretation ('So what?'): say what the result confirms, narrows, or refutes",
+                            excerpt(doc.raw, p_start, min(p_end, p_start + 90)),
+                        )
+                    )
+
+        if is_method:
+            eq_blocks = list(DISPLAY_MATH_BLOCK_RE.finditer(doc.raw))
+            for m_eq in eq_blocks:
+                body = next((g for g in m_eq.groups()[1:] if g is not None), "")
+                body_clean = re.sub(r"\\label\{[^}]*\}", "", body).strip()
+                # Look for novel math only right of the first `=`: the defined symbol is usually `\mathcal{L}_{...}`,
+                # which would otherwise excuse a plain `\mathcal{L}_{cls} = \mathrm{CE}(\hat{y}, y)`.
+                rhs = body_clean.split("=", 1)[-1]
+                if len(body_clean) <= 140 and BOILERPLATE_OP_RE.search(rhs) and not NOVEL_MATH_CUE_RE.search(rhs):
+                    ln = line_at(doc.raw, m_eq.start())
+                    items.append(
+                        Item(
+                            "leakage",
+                            "warning",
+                            f"{doc.name}:{ln}",
+                            "[METHOD-BOILERPLATE-EQ] Display equation defines a standard off-the-shelf operation: demote boilerplate to concise prose and reserve numbered equations for core novel mechanisms",
+                            excerpt(doc.raw, m_eq.start(), min(m_eq.end(), m_eq.start() + 90)),
+                        )
+                    )
+            w_total = len(words(doc.prose))
+            if len(eq_blocks) >= 6 and (len(eq_blocks) / max(1, w_total)) * 100.0 > 1.2:
+                ratio = (len(eq_blocks) / max(1, w_total)) * 100.0
+                items.append(
+                    Item(
+                        "leakage",
+                        "warning",
+                        f"{doc.name}:1",
+                        f"[METHOD-EQ-DENSITY] Method has {len(eq_blocks)} display equations across {w_total} words ({ratio:.1f}/100w): reserve numbered equations for the 1–3 core novel mechanisms",
+                    )
+                )
     return items
 
 
@@ -2633,6 +2910,156 @@ def check_flow(docs: list[Doc]) -> list[Item]:
                 prev_last_sent = last_sent
             else:
                 prev_last_sent = None
+    return items
+
+
+TABLE_ENV_RE = re.compile(r"\\begin\{table\*?\}(.*?)\\end\{table\*?\}", re.S)
+CAPTION_CMD_RE = re.compile(r"\\caption\*?(?![A-Za-z])")
+# `\\`, `\\*`, and either with a row-spacing argument such as `\\[2pt]`.
+ROW_SEP_RE = re.compile(r"\\\\\*?(?:\s*\[[^\]]*\])?")
+METRIC_HEADER_RE = re.compile(
+    r"\b(?:Acc(?:uracy)?|mAP|AP|AUC|F1|PSNR|SSIM|FID|IoU|mIoU|Error|Err|FLOPs|GFLOPs|Params|FPS|Latency|MAE|RMSE|Top-1|Top-5)\b",
+    re.I,
+)
+ARROW_CUE_RE = re.compile(r"\\(?:uparrow|downarrow|Uparrow|Downarrow)\b|[↑↓▲▼]")
+HIGHLIGHT_CUE_RE = re.compile(r"\\(?:textbf|bf|mathbf)\b|\*\*[^*]+\*\*")
+CHECKMARK_CUE_RE = re.compile(r"\\(?:checkmark|cmark|ding\{51\}|ding\{52\})|[✓✔]")
+VERBOSE_ABL_ROW_RE = re.compile(r"^(?:w/o\b|without\b|ours\s*[+\-]|ours\s+w/|base(?:line)?\s*[+\-])", re.I)
+CELL_DEC_NUM_RE = re.compile(r"^[+\-]?(\d+)\.(\d+)$")
+
+
+CELL_WRAP_RE = re.compile(r"\\(?:textbf|underline|textit|emph|text|mathrm|mathbf|textcolor\{[^{}]*\})\{([^{}]*)\}")
+
+
+def _strip_tex_cell(cell: str) -> str:
+    # Unwrap from the innermost group outward, so `\textbf{89.123 \textcolor{teal}{(+4.5)}}` reaches `89.123`.
+    txt, n = CELL_WRAP_RE.subn(r"\1", cell)
+    while n:
+        txt, n = CELL_WRAP_RE.subn(r"\1", txt)
+    txt = re.sub(r"\\(?:scriptsize|footnotesize|small|tiny|color\{[^}]*\})\b", "", txt)
+    txt = txt.replace("$", "").replace(r"\%", "").replace("%", "").strip()
+    txt = re.split(r"\\pm|±|\(", txt, maxsplit=1)[0].strip()
+    return txt
+
+
+def check_tables(docs: list[Doc]) -> list[Item]:
+    """Static craftsmanship checks for LaTeX tables (booktabs, arrows, highlighting, precision, ablation matrix, captions)."""
+    items: list[Item] = []
+    for doc in docs:
+        for m_tbl in TABLE_ENV_RE.finditer(doc.raw):
+            m_cap = CAPTION_CMD_RE.search(doc.raw, m_tbl.start(), m_tbl.end())
+            cap = braced_arg(doc.raw, m_cap.end()) if m_cap else None
+            if cap:
+                cap_start, (cap_end, cap_text) = m_cap.start(), cap
+                cap_clean = re.sub(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])?", " ", cap_text)
+                cap_words = re.findall(r"[A-Za-z0-9]+", cap_clean)
+                if len(cap_words) < 6:
+                    items.append(
+                        Item(
+                            "tables",
+                            "info",
+                            f"{doc.name}:{line_at(doc.raw, m_tbl.start())}",
+                            f"[TABLE-WEAK-CAPTION] Table caption has only {len(cap_words)} words: lead with a takeaway sentence and state defaults/metrics",
+                            excerpt(doc.raw, cap_start, min(cap_end, cap_start + 80)),
+                        )
+                    )
+
+        for t_start, _, colspec, tbody in tabular_blocks(doc.raw):
+            t_loc = f"{doc.name}:{line_at(doc.raw, t_start)}"
+
+            if "|" in colspec:
+                items.append(
+                    Item(
+                        "tables",
+                        "warning",
+                        t_loc,
+                        f"[TABLE-VRULE] Tabular column spec `{colspec}` uses vertical rules (`|`): remove vertical rules and use booktabs `\\cmidrule` grouping",
+                    )
+                )
+            if re.search(r"\\hline\b", tbody):
+                items.append(
+                    Item(
+                        "tables",
+                        "warning",
+                        t_loc,
+                        r"[TABLE-HLINE] Table uses `\hline`: replace with booktabs `\toprule`, `\midrule`, and `\bottomrule`",
+                    )
+                )
+            if METRIC_HEADER_RE.search(tbody) and not ARROW_CUE_RE.search(tbody):
+                items.append(
+                    Item(
+                        "tables",
+                        "info",
+                        t_loc,
+                        r"[TABLE-NO-ARROW] Metric table lacks direction arrows (`$\uparrow$` / `$\downarrow$`): mark whether higher or lower is better",
+                    )
+                )
+
+            raw_rows = [r.strip() for r in ROW_SEP_RE.split(tbody) if r.strip()]
+            data_rows: list[list[str]] = []
+            for rr in raw_rows:
+                rr_clean = re.sub(r"\\(?:toprule|midrule|bottomrule|hline|cmidrule(?:\([^)]*\))?\{[^}]*\}|rowcolor\{[^}]*\}|cline\{[^}]*\})", "", rr).strip()
+                if not rr_clean or "&" not in rr_clean:
+                    continue
+                if r"\multicolumn" in rr_clean and rr_clean.count("&") < 2:
+                    continue
+                cells = [c.strip() for c in rr_clean.split("&")]
+                data_rows.append(cells)
+
+            numeric_rows = [r for r in data_rows if any(CELL_DEC_NUM_RE.match(_strip_tex_cell(c)) for c in r)]
+            if len(numeric_rows) >= 3 and not HIGHLIGHT_CUE_RE.search(tbody):
+                items.append(
+                    Item(
+                        "tables",
+                        "info",
+                        t_loc,
+                        r"[TABLE-NO-HIGHLIGHT] Numeric comparison table has no bold best-value highlighting (`\textbf{...}`): highlight best results for quick scanning",
+                    )
+                )
+
+            # Check decimal consistency per column and 3+ decimal overprecision on percentage-scale values
+            col_decs: dict[int, set[int]] = {}
+            overprec_hit: str | None = None
+            for r in numeric_rows:
+                for ci, cell in enumerate(r):
+                    val_s = _strip_tex_cell(cell)
+                    m_num = CELL_DEC_NUM_RE.match(val_s)
+                    if m_num:
+                        int_part, frac_part = m_num.group(1), m_num.group(2)
+                        col_decs.setdefault(ci, set()).add(len(frac_part))
+                        if int(int_part) >= 10 and len(frac_part) >= 3 and overprec_hit is None:
+                            overprec_hit = val_s
+            if overprec_hit is not None:
+                items.append(
+                    Item(
+                        "tables",
+                        "warning",
+                        t_loc,
+                        f"[TABLE-PRECISION] Percentage-scale cell `{overprec_hit}` has 3+ decimal places: use consistent 1-decimal precision (e.g., 88.4)",
+                    )
+                )
+            inconsistent_cols = [ci + 1 for ci, decs in col_decs.items() if len(decs) >= 2]
+            if inconsistent_cols:
+                items.append(
+                    Item(
+                        "tables",
+                        "warning",
+                        t_loc,
+                        f"[TABLE-PRECISION] Inconsistent decimal places in column(s) {', '.join(map(str, inconsistent_cols))}: align every column to one decimal precision",
+                    )
+                )
+
+            verbose_abl_rows = sum(1 for r in numeric_rows if r and VERBOSE_ABL_ROW_RE.match(_strip_tex_cell(r[0])))
+            # Two `w/o` rows already make the common Baseline / w/o A / w/o B / Ours table.
+            if verbose_abl_rows >= 2 and not CHECKMARK_CUE_RE.search(tbody):
+                items.append(
+                    Item(
+                        "tables",
+                        "warning",
+                        t_loc,
+                        f"[TABLE-ABLATION-VERBOSE] Ablation table repeats verbose row labels ({verbose_abl_rows} rows like `w/o ...` / `Ours + ...`): use a compact `\\checkmark` component-matrix layout",
+                    )
+                )
     return items
 
 
@@ -3039,6 +3466,8 @@ def main(argv: list[str] | None = None) -> int:
     p_leak.add_argument("--section", required=True, help="section name (e.g. Abstract, Introduction, Related Work, Method, Conclusion)")
     p_flow = sub.add_parser("flow", help="check inter-paragraph Given-New boundaries, wall-of-text paragraphs, and em-dash overuse")
     manuscript(p_flow)
+    p_tables = sub.add_parser("tables", help="check LaTeX tables for booktabs, vertical rules, arrows, bolding, decimal precision, and ablation matrix style")
+    manuscript(p_tables)
 
     args = parser.parse_args(argv)
 
@@ -3249,6 +3678,8 @@ def main(argv: list[str] | None = None) -> int:
         sections["leakage"] = check_leakage(docs, args.section)
     if args.command == "flow":
         sections["flow"] = check_flow(docs)
+    if args.command == "tables":
+        sections["tables"] = check_tables(docs)
     return emit(args, sections, docs, warnings)
 
 

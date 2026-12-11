@@ -2,7 +2,7 @@
 
 Draft prose for sections of a confirmed Logic Skeleton (`outline.md`), one paragraph at a time, inside a strict section context boundary and at the strength the evidence allows.
 
-Read first: `principles/academic-writing.md`, `principles/reader-load.md`, `references/state-files.md`, `references/section-contracts.md`, `references/rewrite-examples.md`, `references/hosts.md`. If `references/exemplar-patterns.md` or `.paper-stack/exemplar-patterns.md` exists, read it too.
+Read first: `principles/academic-writing.md`, `principles/reader-load.md`, `references/state-files.md`, `references/section-contracts.md`, `references/table-and-figure-patterns.md`, `references/rewrite-examples.md`, `references/hosts.md`. If `references/exemplar-patterns.md` or `.paper-stack/exemplar-patterns.md` exists, read it too.
 
 ## Gate
 
@@ -33,7 +33,8 @@ Run `python3 -I -B <skill folder>/scripts/paper_audit.py gate --section "<Sectio
    4. **Zoom Level & Negative Constraints:** Respect `Max zoom` and `Negative constraints` in the brief (`references/section-contracts.md`).
       - **Introduction:** Progress strictly `L1 → L2 → L3`. Dropping to `L4` (equations, loss decompositions, module internals, hyperparameters, detailed pipelines) is a failure.
       - **Related Work:** Organize strictly by comparison/taxonomy axes; restrict mentions of our method to 1–2 contrastive sentences at the end of each subsection; never enumerate papers (`A did X. B did Y.`).
-      - **Method:** Pair plain-language intuition (text), formalism (equation), and visual reference (figure) for core mechanisms (Black 2024).
+      - **Method:** Reserve numbered display equations strictly for the 1–3 core novel mechanisms. Keep standard off-the-shelf blocks (`LayerNorm`, `MLP`, `Softmax`, standard `CrossEntropy`/`MSE`, linear projections) in concise prose/inline notation. For each core mechanism, follow **Intuition → Equation → Figure pointer** (Black 2024; Huang).
+      - **Results & Ablation:** Tables hold exact numbers; prose delivers the **claim/question, delta/magnitude, and "So what?"**. Never recite 5+ raw decimals from a table in one sentence or write percentages, point deltas, or 0–100 scores with 2+ decimal places in prose. Format LaTeX tables per `references/table-and-figure-patterns.md` (`booktabs` with zero vertical rules, `\checkmark` component matrix for ablations, `\uparrow`/`\downarrow` arrows, gray default row, bold best, takeaway-first caption).
    5. **Evidence-calibrated wording:** Word each claim by its row in `claims.md` (`as claimed` when `supported`, otherwise its `Allowed wording`). If `Allowed wording` is empty, write `[EVIDENCE: decided wording for C<n>]` and report it. Keep design, observation and explanation apart: say what was changed and what was measured, against what, and mark an explanation that no analysis isolates ("Design, observation and explanation" in `principles/academic-writing.md`). Take every number from `evidence.md` or the cited result file, never from memory or an older draft. Cite only keys that exist in the `.bib`, or add an entry as "Citations" in `principles/scientific-rigor.md` allows. Otherwise write `[CITE: ...]`. Never use contractions (`don't`, `can't`), exclamation marks (`!`), or citation-as-subject (`\cite{...} showed`).
    6. **One comparison per results paragraph:** A result that limits the claim goes right after the result it limits, not only into the limitations (`principles/storytelling.md`, "Results that limit the claim").
 
@@ -41,6 +42,7 @@ Run `python3 -I -B <skill folder>/scripts/paper_audit.py gate --section "<Sectio
    ```sh
    python3 -I -B <skill folder>/scripts/paper_audit.py leakage <drafted file> --section "<Section>"
    python3 -I -B <skill folder>/scripts/paper_audit.py flow <drafted file>
+   python3 -I -B <skill folder>/scripts/paper_audit.py tables <drafted file>
    python3 -I -B <skill folder>/scripts/paper_audit.py terms <drafted file> --lock .paper-stack/story-lock.md
    ```
    Resolve confirmed `L4` leakage, formality violations, term drift, or broken paragraph boundaries before finishing.
@@ -61,7 +63,7 @@ The drafted section. In the reply, list:
 
 - Isolation level used (fresh isolated worker vs. sequential fallback) and context packet path.
 - The paragraphs written.
-- Summary of static `leakage`, `flow`, and `terms` checks.
+- Summary of static `leakage`, `flow`, `tables`, and `terms` checks.
 - The markers still open.
 - Any deviation from the outline, with its reason.
 

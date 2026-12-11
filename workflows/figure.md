@@ -2,7 +2,7 @@
 
 Design top-venue (CVPR, ICLR, NeurIPS, ICCV, ECCV) figures by generating **10 genuinely distinct visual candidates** (or N when specified) for the researcher to choose from, then refining the chosen design until it communicates its one message at a glance with minimal text.
 
-Read first: `principles/storytelling.md`, `principles/reader-load.md`, `references/state-files.md`, `references/hosts.md`.
+Read first: `principles/storytelling.md`, `principles/reader-load.md`, `references/table-and-figure-patterns.md`, `references/state-files.md`, `references/hosts.md`.
 
 Before launching anything, open a phase checklist (`references/hosts.md`): Frame, Ground, Generate 10 candidates, Self-critique, Present for pick, Refine & verify.
 
@@ -12,7 +12,9 @@ Before launching anything, open a phase checklist (`references/hosts.md`): Frame
 2. **Restrained, clean simplicity.** Generous whitespace, clear alignment grids, consistent corner radii and arrow weights, zero decorative clutter, zero 3D bevels or heavy drop shadows.
 3. **Harmonious, semantic color palette.** Use 2–3 muted, colorblind-friendly accent colors (e.g., slate/teal/amber or Okabe-Ito tones) plus clean neutrals (white, light gray, charcoal). Every color must carry one consistent meaning across the figure (for example: gray = baseline/frozen, blue/teal = proposed component, coral/amber = failure/key signal).
 4. **One figure, one message.** Especially for Figure 1 (teaser/overview), carry the central thread from `story-lock.md`: observed problem → key design → effect. Never cram three unrelated stories into one graphic.
-5. **Take the time; prioritize visual quality.** Use the `figure designers` role at high reasoning effort (`workflows/setup.md`). Do not rush out near-duplicate layouts.
+5. **Gray out boilerplate; accent ONLY the novel delta.** In architecture diagrams, draw frozen or standard blocks (Backbone, MLP, LayerNorm) in muted light gray and reserve the primary accent color strictly for the 1–2 novel components, paired with an enlarged zoom-in callout (`references/table-and-figure-patterns.md`).
+6. **Never trust library defaults; label directly.** Strip top/right plot spines, use colorblind-safe palettes, place curve/method labels directly next to points instead of distant legends (Rougier et al. 2014), and add ROI zoom-in crops with error callouts on qualitative grids.
+7. **Take the time; prioritize visual quality.** Use the `figure designers` role at high reasoning effort (`workflows/setup.md`). Do not rush out near-duplicate layouts.
 
 ## Non-negotiables (scientific integrity)
 
@@ -55,7 +57,7 @@ Create 10 candidates (default `N = 10`, or whatever count the researcher request
 | 09 | **Compact single-column vertical flow** (designed to fit tightly in one column) | Space-constrained CVPR/ICCV |
 | 10 | **Ultra-minimal iconic diagram** (fewest possible boxes, maximum whitespace, bold visual hierarchy) | High-impact conceptual insight |
 
-For quantitative plots, vary chart families and visual encodings across the 10 candidates (e.g., small multiples, paired slope/dumbbell plot, grouped error-bar chart, Pareto frontier scatter, delta-from-baseline horizontal bars, annotated ablation waterfall, heatmap, distribution strip + mean CI, dual-panel main + failure bound, compact single-column sparkline table).
+For quantitative plots, vary chart families and visual encodings across the 10 candidates (e.g., ConvNeXt-style stepwise ablation roadmap with FLOPs stars and hatched rejected options, direct-labeled Pareto efficiency frontier with `Better ↖` cue, small multiples, paired slope/dumbbell plot, delta-from-baseline horizontal bars, annotated ablation waterfall, heatmap, distribution strip + mean CI, dual-panel main + failure bound, compact single-column sparkline table). Follow the patterns in `references/table-and-figure-patterns.md`.
 
 When subagents are available (`references/hosts.md`), fan out batches of fresh workers (kickoff line 1: `Read <skill folder>/references/worker.md before anything else.`), each writing only its own candidate path so candidates stay independent.
 
@@ -77,6 +79,6 @@ Write `.paper-stack/figures/<slug>/index.md` and present all 10 candidates clean
 
 Once the researcher picks a candidate (or graft):
 1. Produce the refined publication-ready version (and clean source script/SVG/TikZ) in `.paper-stack/figures/<slug>/final/` or the path the researcher names.
-2. Draft a standalone caption following `principles/reader-load.md` (what is shown, what to look at, and the takeaway—calibrated to `claims.md`).
+2. Draft a standalone argument caption following `references/table-and-figure-patterns.md` (Pattern F6: bold 1-line takeaway → visual encoding key → where to look & conclusion calibrated to `claims.md`).
 3. Verify every term against `story-lock.md` and every number against `evidence.md` / source CSVs.
 4. Record the choice in `.paper-stack/figures/<slug>/selection.md` and log it via `scripts/log_decision.py` (`--phase figure`).
